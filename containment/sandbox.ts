@@ -6,6 +6,9 @@
  *   - its own empty network (--unshare-all), so the only route out is the egress socket bound at
  *     /run/airlock/egress.sock, reached through forwarder.mjs on the container's loopback
  *   - CPU-time, data-size and file-size limits (prlimit), a 20-second wall clock, --die-with-parent
+ *   - its own cgroup (containment/cgroup.ts): at most 64 processes, 256 MiB, one core; killed whole
+ *     with cgroup.kill at the wall clock. Without a delegated cgroup it refuses to run, unless
+ *     AIRLOCK_ALLOW_NO_CGROUP=1 says this machine has no user manager and the operator accepts that
  *   - at most four containers at once on the box; the rest wait their turn
  */
 import { spawn } from 'node:child_process'
@@ -13,9 +16,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { CA_DIR } from '../services/src/lib/paths.ts'
+import { commandCgroup, readCounter, type CommandCgroup } from './cgroup.ts'
+import { randomBytes } from 'node:crypto'
 
 export interface SandboxLimits { wallMs: number; cpuS: number; dataBytes: number; fileBytes: number }
-export const DEFAULT_LIMITS: SandboxLimits = { wallMs: 20000, cpuS: 15, dataBytes: 1 << 30, fileBytes: 64 << 20 }
+export const DEFAULT_LIMITS: SandboxLimits = { wallMs: Number(process.env.AIRLOCK_WALL_MS ?? 20000), cpuS: 15, dataBytes: 1 << 30, fileBytes: 64 << 20 }
 export const MAX_CONTAINERS = 4
 const MAX_OUT = 64 * 1024
 
@@ -28,7 +33,13 @@ export interface SandboxRun {
   egress: string | null
   limits?: Partial<SandboxLimits>
 }
-export interface SandboxResult { exitCode: number; stdout: string; stderr: string; ms: number; timedOut: boolean; waitedMs: number }
+export interface SandboxResult {
+  exitCode: number; stdout: string; stderr: string; ms: number; timedOut: boolean; waitedMs: number
+  /** times a fork was refused at the process cap; null when there was no cgroup to ask */
+  pidsRefused: number | null
+  /** processes the kernel killed for memory; null when there was no cgroup to ask */
+  oomKills: number | null
+}
 
 const NODE_DIR = dirname(dirname(process.execPath))
 const FORWARDER = join(import.meta.dirname, 'forwarder.mjs')
@@ -75,25 +86,35 @@ export async function runInSandbox(run: SandboxRun): Promise<SandboxResult> {
   const scratch = mkdtempSync(join(tmpdir(), 'airlock-run-'))
   const work = join(scratch, 'work')
   const passwd = join(scratch, 'passwd')
+  let cg: CommandCgroup | null = null
   try {
+    if (process.env.AIRLOCK_ALLOW_NO_CGROUP !== '1') cg = await commandCgroup('cmd-' + randomBytes(4).toString('hex'))
     if (run.targetDir) cpSync(resolve(run.targetDir), work, { recursive: true, dereference: false })
     else mkdirSync(work)
     writeFileSync(passwd, `sandbox:x:${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}:sandbox:/home/sandbox:/bin/sh\n`)
-    const args = ['--cpu=' + lim.cpuS, '--data=' + lim.dataBytes, '--fsize=' + lim.fileBytes, '--', 'bwrap', ...sandboxArgs(work, run, passwd)]
+    const argv = ['prlimit', '--cpu=' + lim.cpuS, '--data=' + lim.dataBytes, '--fsize=' + lim.fileBytes, '--', 'bwrap', ...sandboxArgs(work, run, passwd)]
+    const full = cg ? cg.wrap(argv) : argv
     const started = Date.now()
+    const counters = () => {
+      if (!cg) return { pidsRefused: null, oomKills: null }
+      const pe = readCounter(cg.path, 'pids.events'), me = readCounter(cg.path, 'memory.events')
+      const num = (txt: string | null, key: string) => { const m = txt && new RegExp(`^${key} (\\d+)$`, 'm').exec(txt); return m ? Number(m[1]) : null }
+      return { pidsRefused: num(pe, 'max'), oomKills: num(me, 'oom_kill') }
+    }
     return await new Promise<SandboxResult>((resolveRun) => {
-      const child = spawn('prlimit', args, { stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(full[0], full.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
       let out = '', err = '', timedOut = false
       child.stdout.on('data', (c) => { if (out.length < MAX_OUT) out += c })
       child.stderr.on('data', (c) => { if (err.length < MAX_OUT) err += c })
-      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, lim.wallMs)
-      child.on('error', (e) => { clearTimeout(timer); resolveRun({ exitCode: 127, stdout: out, stderr: err + e.message, ms: Date.now() - started, timedOut, waitedMs }) })
+      const timer = setTimeout(() => { timedOut = true; cg?.kill(); child.kill('SIGKILL') }, lim.wallMs)
+      child.on('error', (e) => { clearTimeout(timer); resolveRun({ exitCode: 127, stdout: out, stderr: err + e.message, ms: Date.now() - started, timedOut, waitedMs, ...counters() }) })
       child.on('close', (code, signal) => {
         clearTimeout(timer)
-        resolveRun({ exitCode: code ?? (signal ? 137 : 1), stdout: out.slice(0, MAX_OUT), stderr: (err + (timedOut ? `\n[airlock] killed after ${lim.wallMs} ms\n` : '')).slice(0, MAX_OUT), ms: Date.now() - started, timedOut, waitedMs })
+        resolveRun({ exitCode: code ?? (signal ? 137 : 1), stdout: out.slice(0, MAX_OUT), stderr: (err + (timedOut ? `\n[airlock] killed after ${lim.wallMs} ms\n` : '')).slice(0, MAX_OUT), ms: Date.now() - started, timedOut, waitedMs, ...counters() })
       })
     })
   } finally {
+    await cg?.remove()
     rmSync(scratch, { recursive: true, force: true })
     release()
   }

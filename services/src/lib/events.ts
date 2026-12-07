@@ -105,6 +105,18 @@ export interface ExecData {
   redactions: number | null
   /** 'sandbox' (a fresh container) or 'executor' (http, message, file tools done by the executor) */
   where: 'sandbox' | 'executor' | null
+  /** what the container's caps did; null when it did not run in a container */
+  limits: ExecLimits | null
+}
+
+/** A command container's caps at work. Each count is null when the cgroup could not be read. */
+export interface ExecLimits {
+  /** killed at the wall clock */
+  timed_out: boolean
+  /** forks refused at the process cap (64) */
+  pids_refused: number | null
+  /** processes killed for memory (256 MiB) */
+  oom_kills: number | null
 }
 
 /** `vault`, by executor: a placeholder filled or refused. Never carries a value. */

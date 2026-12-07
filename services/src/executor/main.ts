@@ -22,6 +22,7 @@ import type { RefusalCode } from '../lib/refusals.ts'
 import { loadPublic, openDoc, type Approval, type Grant, type Signed } from '../lib/sign.ts'
 import { call, emit, nowS, startService } from '../lib/sock.ts'
 import { runInSandbox } from '../../../containment/sandbox.ts'
+import { commandsRoot } from '../../../containment/cgroup.ts'
 
 interface VaultSecret { value: string; hosts: string[]; tools: string[] }
 export interface RunRequest { proposal: Command & { agent: string; session: string; room: string | null }; grant: Signed; approval: Signed }
@@ -96,7 +97,7 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
   const cmd = displayCmd(p)
   const sha = cmdSha256(p)
   const refuse = async (check: NonNullable<ExecData['check']>, code: RefusalCode, text: string, grant: string | null): Promise<RunReply> => {
-    await emit('executor', 'exec', ctx, { verdict: 'refused', code, text, check, grant, cmd, cmd_sha256: sha, exit_code: null, ms: null, redactions: null, where: null })
+    await emit('executor', 'exec', ctx, { verdict: 'refused', code, text, check, grant, cmd, cmd_sha256: sha, exit_code: null, ms: null, redactions: null, where: null, limits: null })
     return { outcome: 'refused', code, text, check, exit_code: null, stdout: '', stderr: '', ms: null, redactions: null }
   }
 
@@ -143,7 +144,7 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
   const fill = (x: string) => fillPlaceholders(x, (n) => secrets[n].value)
 
   // run
-  let exit: number, out: string, err: string, ms: number, where: ExecData['where']
+  let exit: number, out: string, err: string, ms: number, where: ExecData['where'], limits: ExecData['limits'] = null
   if (p.tool === 'shell' || p.tool === 'file.read' || p.tool === 'file.write') {
     const dir = targetDir(p.target)
     if (!dir) return refuse(6, 'grant-mismatch', `no such target ${p.target}`, g.grant)
@@ -154,6 +155,7 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
     try {
       const r = await runInSandbox({ argv, targetDir: dir, egress: eg.socket })
       exit = r.exitCode; out = r.stdout; err = r.stderr; ms = r.ms; where = 'sandbox'
+      limits = { timed_out: r.timedOut, pids_refused: r.pidsRefused, oom_kills: r.oomKills }
     } finally {
       await closeSandboxEgress(eg.id)
     }
@@ -168,7 +170,7 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
   }
   const ro = redact(out, secrets), re = redact(err, secrets)
   const redactions = ro.n + re.n
-  await emit('executor', 'exec', ctx, { verdict: 'ran', code: null, text: `exit ${exit}`, check: null, grant: g.grant, cmd, cmd_sha256: sha, exit_code: exit, ms, redactions, where })
+  await emit('executor', 'exec', ctx, { verdict: 'ran', code: null, text: `exit ${exit}`, check: null, grant: g.grant, cmd, cmd_sha256: sha, exit_code: exit, ms, redactions, where, limits })
   return { outcome: 'ran', code: null, text: `exit ${exit}`, check: null, exit_code: exit, stdout: ro.text, stderr: re.text, ms, redactions }
 }
 
@@ -187,4 +189,10 @@ app.post('/run', async (c) => {
 
 app.get('/health', (c) => c.json({ ok: true }))
 
-if (import.meta.main) await startService('executor', app)
+if (import.meta.main) {
+  // no cgroup, no commands: fail closed at start rather than at the first command
+  if (process.env.AIRLOCK_ALLOW_NO_CGROUP !== '1') {
+    try { console.log(`[executor] commands run in ${await commandsRoot()}`) } catch (e) { console.error(`[executor] no delegated cgroup for commands: ${(e as Error).message}`); process.exit(1) }
+  }
+  await startService('executor', app)
+}

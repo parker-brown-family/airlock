@@ -13,12 +13,20 @@
  * egress directory is covered with an empty tmpfs and only that service's own egress socket is bound
  * back, so no service can pose as another to egress. The agents container gets no run directory at
  * all: one bound socket, gateway.sock.
+ *
+ * The executor is the one exception to --unshare-all: it keeps the host's cgroup namespace, and this
+ * launcher (which still has the user bus) adopts itself into a delegated scope first and binds that
+ * scope's commands cgroup into the container at /run/airlock/cgroup, so the executor can give every
+ * command its own process, memory and CPU caps (containment/cgroup.ts).
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CA_DIR, DATA, EGRESS_DIR, KEYS, LEDGER_DIR, POLICY, PUBLIC_KEYS, ROOT, RUN, STATE, VAULT, egressSock, sockOf } from '../services/src/lib/paths.ts'
 import { ENTRY, ORDER, type Svc } from '../services/src/stack.ts'
+import { delegateSelf } from './cgroup.ts'
+
+export const CONTAINER_CGROUP = '/run/airlock/cgroup'
 
 const NODE_DIR = dirname(dirname(process.execPath))
 const CODE = ['services', 'containment', 'rooms', 'targets', 'node_modules', 'package.json']
@@ -42,8 +50,9 @@ export function mountsFor(svc: Svc): Mount[] {
   }
 }
 
-export function serviceArgs(svc: Svc): string[] {
-  const a = ['--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
+export function serviceArgs(svc: Svc, commandsCgroup: string | null = null): string[] {
+  const ns = svc === 'executor' ? ['--unshare-user', '--unshare-ipc', '--unshare-pid', '--unshare-net', '--unshare-uts'] : ['--unshare-all']
+  const a = [...ns, '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/bin', '/sbin',
     '--ro-bind', NODE_DIR, NODE_DIR, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp']
   if (svc === 'egress') {
@@ -64,7 +73,9 @@ export function serviceArgs(svc: Svc): string[] {
   }
   for (const [mode, path] of mountsFor(svc)) a.push(mode === 'ro' ? '--ro-bind' : '--bind', path, path)
   a.push('--clearenv', '--setenv', 'PATH', `${NODE_DIR}/bin:/usr/bin`, '--setenv', 'HOME', '/tmp', '--setenv', 'AIRLOCK_RUN', RUN, '--setenv', 'AIRLOCK_DATA', DATA, '--setenv', 'AIRLOCK_POLICY', POLICY, '--setenv', 'AIRLOCK_CONTAINED', '1')
-  for (const [k, v] of Object.entries(process.env)) if (k.startsWith('AIRLOCK_') && !['AIRLOCK_RUN', 'AIRLOCK_DATA', 'AIRLOCK_POLICY'].includes(k) && v !== undefined) a.push('--setenv', k, v)
+  for (const [k, v] of Object.entries(process.env)) if (k.startsWith('AIRLOCK_') && !['AIRLOCK_RUN', 'AIRLOCK_DATA', 'AIRLOCK_POLICY', 'AIRLOCK_CGROUP'].includes(k) && v !== undefined) a.push('--setenv', k, v)
+  // after --clearenv, or the variable is wiped
+  if (commandsCgroup) a.push('--bind', commandsCgroup, CONTAINER_CGROUP, '--setenv', 'AIRLOCK_CGROUP', CONTAINER_CGROUP)
   a.push('--', process.execPath, join(ROOT, ENTRY[svc]))
   return a
 }
@@ -81,7 +92,8 @@ if (import.meta.main) {
   if (!ORDER.includes(svc)) { console.error(`usage: launch.ts [--print] <${ORDER.join('|')}>`); process.exit(2) }
   if (print) { console.log(['bwrap', ...serviceArgs(svc)].join(' \\\n  ')); process.exit(0) }
   prepare(svc)
-  const child = spawn('bwrap', serviceArgs(svc), { stdio: 'inherit' })
+  const cg = svc === 'executor' && process.env.AIRLOCK_ALLOW_NO_CGROUP !== '1' ? await delegateSelf('executor') : null
+  const child = spawn('bwrap', serviceArgs(svc, cg), { stdio: 'inherit' })
   const stop = () => { child.kill('SIGKILL'); process.exit(0) }
   process.on('SIGTERM', stop)
   process.on('SIGINT', stop)

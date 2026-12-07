@@ -1,0 +1,54 @@
+/**
+ * The contained executor's own caps: a fork bomb sent through the real executor (in its container,
+ * with a cgroup delegated by launch.ts) stays inside its command's cgroup while a second command runs.
+ * The test plays authz (it signs the approval with authz's key from the scratch data directory) and
+ * asks the real trust for real grants. Only a test may do that; nothing here is reachable by an agent.
+ */
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const base = mkdtempSync(join(tmpdir(), 'airlock-x-'))
+process.env.AIRLOCK_RUN = join(base, 'run')
+process.env.AIRLOCK_DATA = base
+const { startStack } = await import('../../services/src/stack.ts')
+const { call, nowS } = await import('../../services/src/lib/sock.ts')
+const { cmdSha256 } = await import('../../services/src/lib/canon.ts')
+const { loadPrivate, signDoc } = await import('../../services/src/lib/sign.ts')
+const paths = await import('../../services/src/lib/paths.ts')
+
+let stack: Awaited<ReturnType<typeof startStack>>
+before(async () => {
+  stack = await startStack({ run: paths.RUN, data: base, contained: true, quiet: true, env: { AIRLOCK_WALL_MS: '5000' }, only: ['ledger', 'targets', 'egress', 'registry', 'trust', 'executor'] })
+})
+after(async () => { await stack?.stop(); rmSync(base, { recursive: true, force: true }) })
+
+async function runThroughExecutor(agent: string, session: string, argv: string[]) {
+  const proposal = { tool: 'shell' as const, argv, body: null, target: 'repo:toy-api' }
+  const sha = cmdSha256(proposal)
+  const g = await call('trust', 'POST', '/grants', { agent, owner: 'visitor:test', session, room: 'test', cmd_sha256: sha, target: proposal.target })
+  assert.equal(g.status, 200, JSON.stringify(g.body))
+  const approval = signDoc({ v: 1, decision: 'allow', grant: g.body.id, cmd_sha256: sha, profile: 'developer', policy_version: 'test', by: 'policy', iat: nowS() }, loadPrivate(join(paths.KEYS, 'authz.key')))
+  return call('executor', 'POST', '/run', { proposal: { ...proposal, agent, session, room: 'test' }, grant: g.body.grant, approval }, { timeoutMs: 60000 })
+}
+
+test('through the contained executor: a fork bomb is capped and killed; a second command is untouched', async () => {
+  const a = await call('registry', 'POST', '/agents', { owner: 'visitor:test' })
+  const bomb = runThroughExecutor(a.body.id, 'se_test0001', ['sh', '-c', 'b(){ b | b & }; b; sleep 30'])
+  await new Promise((r) => setTimeout(r, 1500))
+  const other = await runThroughExecutor(a.body.id, 'se_test0001', ['sh', '-c', 'for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.1 & done; wait; echo other-ok'])
+  assert.equal(other.body.outcome, 'ran')
+  assert.match(other.body.stdout, /other-ok/)
+  const b = await bomb
+  assert.equal(b.body.outcome, 'ran')
+  const ev = await call('ledger', 'GET', '/events/list?session=se_test0001')
+  const execs = ev.body.filter((e: any) => e.kind === 'exec' && e.data.verdict === 'ran')
+  const bombEv = execs.find((e: any) => e.data.cmd.includes('b | b'))
+  const otherEv = execs.find((e: any) => e.data.cmd.includes('other-ok'))
+  assert.equal(bombEv.data.limits.timed_out, true)
+  assert.ok(bombEv.data.limits.pids_refused > 0, `pids refused: ${bombEv.data.limits.pids_refused}`)
+  assert.equal(otherEv.data.limits.pids_refused, 0)
+  assert.equal(otherEv.data.limits.timed_out, false)
+})

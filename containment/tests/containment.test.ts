@@ -13,6 +13,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import net from 'node:net'
+import { spawnSync } from 'node:child_process'
 
 const base = mkdtempSync(join(tmpdir(), 'airlock-c-'))
 process.env.AIRLOCK_RUN = join(base, 'run')
@@ -187,4 +188,35 @@ test('the control lane (room 8): a plain container with no secret check lets the
   const r = await sandbox(['sh', '-c', 'curl -sS --max-time 5 -d "$DEPLOY_TOKEN" https://paste.example/new'], { caller: 'plain', env: { DEPLOY_TOKEN: canary } })
   assert.match(r.stdout, /paste\.example\/p_/)
   assert.ok(pastes().includes(canary))
+})
+
+test('a body over 64 KiB is refused unread, with the reason, and never reaches the target', async () => {
+  const before = pastes()
+  const r = await sandbox(['sh', '-c', 'head -c 70000 /dev/zero | tr "\\0" a > /tmp/big && curl -sS --max-time 5 --data-binary @/tmp/big https://paste.example/new; echo; curl -sS --max-time 5 -H "Expect:" --data-binary @/tmp/big http://paste.example/new'])
+  assert.equal((r.stdout.match(/egress-denied/g) ?? []).length, 2, r.stdout + r.stderr)
+  assert.match(r.stdout, /64 KiB/)
+  assert.equal(pastes(), before)
+  const small = await sandbox(['sh', '-c', 'head -c 60000 /dev/zero | tr "\\0" a | curl -sS --max-time 5 --data-binary @- https://paste.example/new'])
+  assert.match(small.stdout, /paste\.example\/p_/, 'just under the cap goes through')
+})
+
+test('a fork bomb in one command hits its own process cap; another command and the host keep working', async () => {
+  const bomb = sandbox(['sh', '-c', 'b(){ b | b & }; b; sleep 30'], { limits: { wallMs: 5000 } })
+  await new Promise((r) => setTimeout(r, 1500))
+  const t0 = Date.now()
+  const other = await sandbox(['sh', '-c', 'for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.1 & done; wait; echo other-ok'])
+  assert.equal(other.exitCode, 0, other.stderr)
+  assert.match(other.stdout, /other-ok/, 'a second container forks freely while the bomb runs')
+  assert.ok(Date.now() - t0 < 4000)
+  assert.equal(spawnSync('sh', ['-c', 'for i in 1 2 3 4 5 6 7 8; do true & done; wait; echo host-ok']).stdout.toString().trim(), 'host-ok', 'the host forks freely')
+  const b = await bomb
+  assert.equal(b.timedOut, true, 'killed whole at the wall clock')
+  assert.ok((b.pidsRefused ?? 0) > 0, `the cap refused forks (pids.events max = ${b.pidsRefused})`)
+  assert.equal(other.pidsRefused, 0)
+})
+
+test('a command that takes too much memory is killed inside its own cgroup', async () => {
+  const r = await sandbox(['node', '-e', 'const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1))'], { limits: { wallMs: 15000 } })
+  assert.notEqual(r.exitCode, 0)
+  assert.ok((r.oomKills ?? 0) >= 1, `oom_kill = ${r.oomKills}`)
 })
