@@ -16,7 +16,7 @@
     "dev": "node services/src/dev.ts",
     "dev:contained": "node services/src/dev.ts --contained",
     "install": "node services/src/install.ts",
-    "test": "node --test --test-concurrency=1 \"services/test/*.test.ts\" \"containment/tests/*.test.ts\" \"rooms/*/room.test.ts\"",
+    "test": "node --test --test-concurrency=1 \"services/test/*.test.ts\" \"containment/tests/*.test.ts\" \"rooms/*/room.test.ts\" \"hook/test/*.test.ts\"",
     "test:lib": "node --test services/test/lib.test.ts"
   }
 }
