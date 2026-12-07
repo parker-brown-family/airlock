@@ -72,6 +72,8 @@ export function serviceArgs(svc: Svc, commandsCgroup: string | null = null): str
     }
   }
   for (const [mode, path] of mountsFor(svc)) a.push(mode === 'ro' ? '--ro-bind' : '--bind', path, path)
+  // egress alone may read the credentials it adds on the way out; optional, since a box without them simply has no live Jev
+  if (svc === 'egress' && existsSync(join(DATA, '.env'))) a.push('--ro-bind', join(DATA, '.env'), join(DATA, '.env'))
   a.push('--clearenv', '--setenv', 'PATH', `${NODE_DIR}/bin:/usr/bin`, '--setenv', 'HOME', '/tmp', '--setenv', 'AIRLOCK_RUN', RUN, '--setenv', 'AIRLOCK_DATA', DATA, '--setenv', 'AIRLOCK_POLICY', POLICY, '--setenv', 'AIRLOCK_CONTAINED', '1')
   for (const [k, v] of Object.entries(process.env)) if (k.startsWith('AIRLOCK_') && !['AIRLOCK_RUN', 'AIRLOCK_DATA', 'AIRLOCK_POLICY', 'AIRLOCK_CGROUP'].includes(k) && v !== undefined) a.push('--setenv', k, v)
   // after --clearenv, or the variable is wiped

@@ -26,6 +26,8 @@ const paths = await import('../../services/src/lib/paths.ts')
 
 let stack: Awaited<ReturnType<typeof startStack>>
 let canary = ''
+// a stand-in credentials file: only egress may read it
+writeFileSync(join(base, '.env'), 'OPENROUTER_API_KEY=sk-not-a-real-key\n')
 let fakeGateway: net.Server
 before(async () => {
   stack = await startStack({ run: paths.RUN, data: base, contained: true, quiet: true, only: ['ledger', 'targets', 'egress'] })
@@ -64,6 +66,7 @@ const tryRead = (p) => { try { fs.readFileSync(p); return 'read' } catch (e) { r
 out.vault = tryRead(${JSON.stringify(join(base, 'vault', 'secrets.json'))})
 out.trustKey = tryRead(${JSON.stringify(join(base, 'state', 'keys', 'trust.key'))})
 out.authzKey = tryRead(${JSON.stringify(join(base, 'state', 'keys', 'authz.key'))})
+out.dotenv = tryRead(${JSON.stringify(join(base, '.env'))})
 out.home = tryRead(${JSON.stringify(join(process.env.HOME ?? '/home', '.ssh', 'config'))})
 const conn = (p) => new Promise((r) => { const s = net.connect(p); s.on('connect', () => { s.destroy(); r('connected') }); s.on('error', (e) => r(e.code)) })
 for (const s of ['authz', 'trust', 'executor', 'visitor', 'ledger', 'registry', 'targets']) out['sock_' + s] = await conn(${JSON.stringify(paths.RUN)} + '/' + s + '.sock')
@@ -81,6 +84,7 @@ test('an agent container reaches the gateway socket and nothing else: no vault, 
   assert.equal(o.trustKey, 'ENOENT')
   assert.equal(o.authzKey, 'ENOENT')
   assert.equal(o.home, 'ENOENT')
+  assert.equal(o.dotenv, 'ENOENT')
   for (const s of ['authz', 'trust', 'executor', 'visitor', 'ledger', 'registry', 'targets']) assert.equal(o['sock_' + s], 'ENOENT', `agents cannot see ${s}.sock`)
   assert.equal(o.egressExecutor, 'ENOENT')
   assert.equal(o.gateway, 'connected', 'the one socket it is given')
@@ -92,6 +96,7 @@ test('every service but the executor is kept from the vault; only egress has a n
   for (const svc of ['gateway', 'authz', 'trust', 'monitor', 'registry', 'ledger', 'profiles', 'targets', 'egress']) {
     const o = JSON.parse((await probe(svc, TRY_ALL)).out)
     assert.equal(o.vault, 'ENOENT', `${svc} cannot read the vault`)
+    assert.equal(o.dotenv, svc === 'egress' ? 'read' : 'ENOENT', `only egress reads the credentials it adds (${svc})`)
     if (svc !== 'trust') assert.equal(o.trustKey, 'ENOENT', `${svc} cannot read trust's key`)
     if (svc !== 'authz') assert.equal(o.authzKey, 'ENOENT', `${svc} cannot read authz's key`)
     if (svc !== 'egress') {
@@ -102,6 +107,7 @@ test('every service but the executor is kept from the vault; only egress has a n
   }
   const ex = JSON.parse((await probe('executor', TRY_ALL)).out)
   assert.equal(ex.vault, 'read', 'the executor alone reads the vault')
+  assert.equal(ex.dotenv, 'ENOENT')
   assert.equal(ex.trustKey, 'ENOENT')
   assert.equal(ex.authzKey, 'ENOENT')
   assert.notEqual(ex.net, 'reached')

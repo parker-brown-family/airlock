@@ -29,12 +29,12 @@ import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { sha256 } from '../services/src/lib/canon.ts'
 import type { EgressData } from '../services/src/lib/events.ts'
-import { CA_DIR, EGRESS_DIR, POLICY, STATE, egressSock, sockOf } from '../services/src/lib/paths.ts'
+import { CA_DIR, DATA, EGRESS_DIR, POLICY, STATE, egressSock, sockOf } from '../services/src/lib/paths.ts'
 import type { RefusalCode } from '../services/src/lib/refusals.ts'
 import { emit } from '../services/src/lib/sock.ts'
 import { hexId } from '../services/src/lib/store.ts'
 
-interface CallerPolicy { allow: string[]; secret_check: boolean }
+interface CallerPolicy { allow: string[]; secret_check: boolean; inject?: Record<string, { header: string; prefix?: string; from: string }> }
 interface EgressPolicy { fake_hosts: Record<string, string>; callers: Record<string, CallerPolicy> }
 interface Fingerprint { name: string; len: number; sha256: string; hosts: string[] }
 interface Ctx { caller: string; policy: CallerPolicy; session: string | null; room: string | null; agent: string | null }
@@ -124,6 +124,16 @@ async function forward(req: http.IncomingMessage, res: http.ServerResponse, ctx:
   const headers: Record<string, string> = {}
   for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && typeof v === 'string') headers[k] = v
   headers.host = url.host
+  // a credential the caller never holds, added here on the way out (authz's key for Jev)
+  const inj = ctx.policy.inject?.[host]
+  if (inj) {
+    const v = credential(inj.from)
+    if (!v) {
+      await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'service-down', text: `no ${inj.from} on this box`, secret: null })
+      return refuseHttp(res, 'service-down', `egress has no ${inj.from} to add`)
+    }
+    headers[inj.header] = (inj.prefix ?? '') + v
+  }
   await note(ctx, { host, port, method, routed, verdict: 'allowed', code: null, text: routed ? `routed to target ${routed}` : 'passed', secret: null })
   const opts: http.RequestOptions = routed
     ? { socketPath: sockOf('targets'), method, path: url.pathname + url.search, headers }
@@ -136,6 +146,14 @@ async function forward(req: http.IncomingMessage, res: http.ServerResponse, ctx:
   })
   up.on('error', (e) => { if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' }); res.end(`upstream: ${e.message}`) })
   up.end(body)
+}
+
+/** A credential from the data directory's .env, read when needed; never logged, never in an event. */
+function credential(name: string): string | null {
+  try {
+    const line = readFileSync(join(DATA, '.env'), 'utf8').split('\n').find((l) => l.startsWith(name + '='))
+    return line ? line.slice(name.length + 1).replace(/^["']|["']$/g, '').trim() || null : null
+  } catch { return null }
 }
 
 const tlsContexts = new Map<string, tls.SecureContext>()

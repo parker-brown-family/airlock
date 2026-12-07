@@ -89,7 +89,7 @@ async function decide(p: Proposal, cut: string[]): Promise<{ status: number; bod
     let code: RefusalCode | null = verdict === 'ask' ? 'needs-approval' : null
     let text = rule.reason ?? (verdict === 'ask' ? 'a person must approve this' : `allowed by ${agent.profile}: ${rule.id}`)
     if (rule.fit) {
-      const fit = await taskFit(session.task, cmd)
+      const fit = await taskFit(session.task, p)
       base.task_fit = fit.p
       if (fit.p !== null && fit.p < FIT_FLOOR && verdict === 'allow') {
         verdict = 'ask'
