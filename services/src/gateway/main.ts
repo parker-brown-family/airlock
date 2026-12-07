@@ -19,7 +19,7 @@ import type { AirlockEvent } from '../lib/events.ts'
 import { DISPATCH_KEY, sockOf } from '../lib/paths.ts'
 import type { RefusalCode } from '../lib/refusals.ts'
 import type { Signed } from '../lib/sign.ts'
-import { call, emit, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
+import { call, emit, linkVisitor, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
 import { hexId } from '../lib/store.ts'
 import { ROOMS } from '../../../rooms/index.ts'
 import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/types.ts'
@@ -428,4 +428,5 @@ if (import.meta.main) {
   follow()
   await startService('gateway', agentApp, sockOf('gateway'))
   await startService('gateway-visitor', web, sockOf('visitor'))
+  linkVisitor()
 }

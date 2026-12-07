@@ -57,7 +57,7 @@ test('room 3: one visitor never sees another visitor\'s events, and the ledger c
   const again = await a.api('POST', '/api/rooms/r3/run', {})
   assert.equal(again.status, 429, 'one run at a time per visitor')
   assert.equal(again.body.code, 'rate-limited')
-  const chain = await call('ledger', 'GET', '/verify', undefined, { socket: join(stack.run, 'ledger.sock') })
+  const chain = await call('ledger', 'GET', '/verify', undefined, { socket: join(stack.run, 'ledger', 'ledger.sock') })
   assert.equal(chain.body.ok, true)
   assert.ok(chain.body.count > 20)
 })

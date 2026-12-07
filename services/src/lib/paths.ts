@@ -22,7 +22,11 @@ export const TARGETS = join(ROOT, 'targets')
 /** The key the agents service shows the gateway to be handed jobs; made at install, never given to a job. */
 export const DISPATCH_KEY = join(STATE, 'gateway', 'dispatch.key')
 
-export const sockOf = (service: string): string => join(RUN, `${service}.sock`)
+/** Each socket in a directory of its own, so a container can be given exactly the doors it may use. */
+export const sockDir = (name: string): string => join(RUN, name)
+export const sockOf = (name: string): string => join(RUN, name, `${name}.sock`)
+/** web reads the visitor API at the top of the runtime directory: a link to visitor/visitor.sock. */
+export const VISITOR_LINK = join(RUN, 'visitor.sock')
 /** Egress listens on one socket per caller, so it knows who asks. */
 export const EGRESS_DIR = join(RUN, 'egress')
 export const egressSock = (caller: string): string => join(EGRESS_DIR, `${caller}.sock`)

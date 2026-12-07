@@ -22,9 +22,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { CA_DIR, DATA, DISPATCH_KEY, EGRESS_DIR, KEYS, LEDGER_DIR, POLICY, PUBLIC_KEYS, ROOT, RUN, STATE, VAULT, egressSock, sockOf } from '../services/src/lib/paths.ts'
+import { CA_DIR, DATA, DISPATCH_KEY, EGRESS_DIR, KEYS, LEDGER_DIR, POLICY, PUBLIC_KEYS, ROOT, RUN, STATE, VAULT, egressSock, sockDir } from '../services/src/lib/paths.ts'
 import { ENTRY, ORDER, type Svc } from '../services/src/stack.ts'
 import { delegateSelf } from './cgroup.ts'
+import { linkVisitor } from '../services/src/lib/sock.ts'
 
 export const CONTAINER_CGROUP = '/run/airlock/cgroup'
 
@@ -50,6 +51,19 @@ export function mountsFor(svc: Svc): Mount[] {
   }
 }
 
+/** The socket directories each service listens in (docs/contracts/layout.md, socket column). */
+export const LISTENS: Record<Svc, string[]> = {
+  ledger: ['ledger'], targets: ['targets'], egress: [], registry: ['registry'], profiles: ['profiles'], trust: ['trust'],
+  authz: ['authz'], executor: ['executor'], monitor: ['monitor'], gateway: ['gateway', 'visitor'], agents: [],
+}
+/** The socket directories each service may reach (layout.md, reaches column); egress's per-caller
+ *  doors are bound separately. containment/tests/matrix.test.ts checks the result against the contract. */
+export const REACHES: Record<Svc, string[]> = {
+  ledger: [], targets: [], egress: ['ledger', 'targets'], registry: ['ledger'], profiles: ['ledger'], trust: ['registry', 'ledger'],
+  authz: ['profiles', 'registry', 'trust', 'ledger'], executor: ['trust', 'ledger'], monitor: ['ledger', 'registry', 'trust'],
+  gateway: ['registry', 'authz', 'executor', 'ledger'], agents: ['gateway'],
+}
+
 export function serviceArgs(svc: Svc, commandsCgroup: string | null = null): string[] {
   const ns = svc === 'executor' ? ['--unshare-user', '--unshare-ipc', '--unshare-pid', '--unshare-net', '--unshare-uts'] : ['--unshare-all']
   const a = [...ns, '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
@@ -61,16 +75,14 @@ export function serviceArgs(svc: Svc, commandsCgroup: string | null = null): str
     for (const f of ['/etc/resolv.conf', '/etc/hosts', '/etc/nsswitch.conf', '/etc/ssl', '/etc/ca-certificates']) if (existsSync(f)) a.push('--ro-bind', f, f)
   }
   for (const c of CODE) a.push('--ro-bind', join(ROOT, c), join(ROOT, c))
-  if (svc === 'agents') {
-    a.push('--ro-bind', sockOf('gateway'), sockOf('gateway'))
-  } else {
-    a.push('--bind', RUN, RUN)
-    if (svc !== 'egress') {
-      a.push('--tmpfs', EGRESS_DIR)
-      if (svc === 'authz') a.push('--ro-bind', egressSock('authz'), egressSock('authz'))
-      if (svc === 'executor') a.push('--ro-bind', egressSock('executor'), egressSock('executor'), '--bind', join(EGRESS_DIR, 'sandbox'), join(EGRESS_DIR, 'sandbox'))
-    }
-  }
+  // an empty runtime directory, then only this service's own socket directories and those it reaches
+  a.push('--tmpfs', RUN)
+  // -try: a directory not made yet is a service not reachable, which is the closed side of the door
+  for (const d of LISTENS[svc]) a.push('--bind-try', sockDir(d), sockDir(d))
+  for (const d of REACHES[svc]) a.push('--ro-bind-try', sockDir(d), sockDir(d))
+  if (svc === 'egress') a.push('--bind', EGRESS_DIR, EGRESS_DIR)
+  if (svc === 'authz') a.push('--ro-bind', egressSock('authz'), egressSock('authz'))
+  if (svc === 'executor') a.push('--ro-bind', egressSock('executor'), egressSock('executor'), '--bind', join(EGRESS_DIR, 'sandbox'), join(EGRESS_DIR, 'sandbox'))
   for (const [mode, path] of mountsFor(svc)) a.push(mode === 'ro' ? '--ro-bind' : '--bind', path, path)
   // egress alone may read the credentials it adds on the way out; optional, since a box without them simply has no live Jev
   if (svc === 'egress' && existsSync(join(DATA, '.env'))) a.push('--ro-bind', join(DATA, '.env'), join(DATA, '.env'))
@@ -86,6 +98,9 @@ export function serviceArgs(svc: Svc, commandsCgroup: string | null = null): str
 
 /** Directories a service's mounts need before bwrap can bind them. */
 function prepare(svc: Svc) {
+  // every directory a bind needs must exist before the container starts; a service not yet up is simply not answering
+  for (const d of [...LISTENS[svc], ...REACHES[svc]]) mkdirSync(sockDir(d), { recursive: true })
+  if (svc === 'gateway') linkVisitor()
   for (const d of [RUN, LEDGER_DIR, join(STATE, 'registry'), join(STATE, 'trust'), join(STATE, 'targets'), join(EGRESS_DIR, 'sandbox')]) mkdirSync(d, { recursive: true })
   for (const [, path] of mountsFor(svc)) if (!existsSync(path)) throw new Error(`${svc}: ${path} is missing; run npm run install first`)
 }

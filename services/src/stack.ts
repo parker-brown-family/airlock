@@ -31,8 +31,8 @@ export const ENTRY: Record<Svc, string> = {
 export function readyPath(svc: Svc, run: string): string | null {
   if (svc === 'agents') return null
   if (svc === 'egress') return join(run, 'egress', 'executor.sock')
-  if (svc === 'gateway') return join(run, 'visitor.sock')
-  return join(run, `${svc}.sock`)
+  if (svc === 'gateway') return join(run, 'visitor', 'visitor.sock')
+  return join(run, svc, `${svc}.sock`)
 }
 
 export interface Stack { run: string; data: string; procs: Map<Svc, ChildProcess>; stop(): Promise<void>; contained: boolean }

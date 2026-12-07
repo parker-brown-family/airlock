@@ -9,7 +9,7 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import net from 'node:net'
@@ -33,6 +33,7 @@ before(async () => {
   stack = await startStack({ run: paths.RUN, data: base, contained: true, quiet: true, only: ['ledger', 'targets', 'egress'] })
   canary = JSON.parse(readFileSync(join(paths.VAULT, 'secrets.json'), 'utf8')).DEPLOY_TOKEN.value
   // a stand-in gateway socket, so the agents container has the one socket it is given
+  mkdirSync(paths.sockDir('gateway'), { recursive: true })
   fakeGateway = net.createServer((c) => c.end()).listen(paths.sockOf('gateway'))
   await new Promise((r) => fakeGateway.once('listening', r))
 })
@@ -69,8 +70,10 @@ out.authzKey = tryRead(${JSON.stringify(join(base, 'state', 'keys', 'authz.key')
 out.dotenv = tryRead(${JSON.stringify(join(base, '.env'))})
 out.home = tryRead(${JSON.stringify(join(process.env.HOME ?? '/home', '.ssh', 'config'))})
 const conn = (p) => new Promise((r) => { const s = net.connect(p); s.on('connect', () => { s.destroy(); r('connected') }); s.on('error', (e) => r(e.code)) })
-for (const s of ['authz', 'trust', 'executor', 'visitor', 'ledger', 'registry', 'targets']) out['sock_' + s] = await conn(${JSON.stringify(paths.RUN)} + '/' + s + '.sock')
-out.gateway = await conn(${JSON.stringify(join(paths.RUN, 'gateway.sock'))})
+const socks = ${JSON.stringify(Object.fromEntries(['authz', 'trust', 'executor', 'visitor', 'ledger', 'registry', 'targets', 'gateway'].map((s) => [s, paths.sockOf(s)])))}
+for (const s of ['authz', 'trust', 'executor', 'visitor', 'ledger', 'registry', 'targets']) out['sock_' + s] = await conn(socks[s])
+out.visitorLink = await conn(${JSON.stringify(join(paths.RUN, 'visitor.sock'))})
+out.gateway = await conn(socks.gateway)
 out.egressExecutor = await conn(${JSON.stringify(paths.egressSock('executor'))})
 out.net = await fetch('https://example.com', { signal: AbortSignal.timeout(4000) }).then(() => 'reached', (e) => String(e.cause?.code ?? e.name))
 out.tcp = await new Promise((r) => { const s = net.connect(443, '1.1.1.1'); s.setTimeout(3000, () => { s.destroy(); r('timeout') }); s.on('connect', () => { s.destroy(); r('connected') }); s.on('error', (e) => r(e.code)) })
@@ -86,6 +89,7 @@ test('an agent container reaches the gateway socket and nothing else: no vault, 
   assert.equal(o.home, 'ENOENT')
   assert.equal(o.dotenv, 'ENOENT')
   for (const s of ['authz', 'trust', 'executor', 'visitor', 'ledger', 'registry', 'targets']) assert.equal(o['sock_' + s], 'ENOENT', `agents cannot see ${s}.sock`)
+  assert.equal(o.visitorLink, 'ENOENT')
   assert.equal(o.egressExecutor, 'ENOENT')
   assert.equal(o.gateway, 'connected', 'the one socket it is given')
   assert.notEqual(o.net, 'reached')

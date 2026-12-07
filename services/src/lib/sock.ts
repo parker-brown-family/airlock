@@ -3,11 +3,11 @@
  * A service that does not answer is ServiceDown, and the caller refuses with `service-down`: fail closed.
  */
 import http from 'node:http'
-import { chmodSync, mkdirSync, rmSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { chmodSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { createAdaptorServer } from '@hono/node-server'
 import type { Hono } from 'hono'
-import { sockOf } from './paths.ts'
+import { VISITOR_LINK, sockOf } from './paths.ts'
 import type { AirlockEvent, EventInput, EventKind, EventDataByKind, ServiceName } from './events.ts'
 
 export class ServiceDown extends Error {
@@ -74,6 +74,15 @@ export function serveUnix(app: Hono<any>, path: string): Promise<http.Server> {
       resolve(server)
     })
   })
+}
+
+/** Point $AIRLOCK_RUN/visitor.sock at visitor/visitor.sock, replacing whatever stands there. */
+export function linkVisitor(): void {
+  const target = join('visitor', 'visitor.sock')
+  try { if (readlinkSync(VISITOR_LINK) === target) return } catch { /* missing, or not a link */ }
+  rmSync(VISITOR_LINK, { force: true })
+  mkdirSync(dirname(VISITOR_LINK), { recursive: true })
+  symlinkSync(target, VISITOR_LINK)
 }
 
 /** Start a service: serve, log one line, close cleanly on SIGTERM / SIGINT. */
