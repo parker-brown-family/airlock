@@ -12,21 +12,22 @@ Parker's words on the build, 2026-12-07: *"you are an Orchestrator. Go ahead and
 
 | # | What a person can do after it | Owner | State |
 |---|---|---|---|
-| 1 | Tracer: room 3 runs end to end on the far box: one real grant, one real container, the swapped command refused | core + ops + stage | not started |
+| 1 | Tracer: room 3 runs end to end on the far box: one real grant, one real container, the swapped command refused | core + stage | not started |
 | 2 | All nine rooms run, each a passing test | core | not started |
-| 3 | Vault and egress proxy contained; then the same proxy closes Head Waters' outbound door (head-waters issue 39) | ops | not started |
+| 3 | Vault and egress proxy contained; then the same proxy closes Head Waters' outbound door (head-waters issue 39) | core, then the Head Waters port by later order | not started |
 | 4 | Claude Code hook: our coding agents propose through Airlock; risky commands come back as a question | core | not started |
-| 5 | Public site at airlock.brownfamilysports.com, rate limited, repository public | ops + stage | not started |
+| 5 | Public site at airlock.brownfamilysports.com, rate limited, repository public | orchestrator + stage | not started |
 
 ## Team (Threshing Floor, team "Airlock")
 
 | role | program | owns |
 |---|---|---|
-| orchestrator | this pane (Claude Opus 5.5) | contracts, plan, integration, the closing brief |
-| core | Claude Opus 5.5, high | `services/`, `rooms/`, `targets/`, `hook/` |
+| orchestrator | this pane (Claude Opus 5.5) | contracts, plan, integration, deploy and the Head Waters port by later order, the closing brief |
+| core | Claude Opus 5.5, high | `services/`, `rooms/`, `targets/`, `hook/`, `containment/` |
 | stage | Claude Opus 5.5, high | `web/` |
-| ops | Claude Opus 5.5, high | `containment/`, `deploy/`, the Head Waters port |
-| reviewer | Codex, `gpt-6.2-sol` (Parker's choice, 2026-12-07) | read-only review of handed diffs, one round per milestone |
+| review | `codex exec -m gpt-6.2-sol` from the orchestrator's pane (Parker's choice, 2026-12-07), handed the diff, one round per milestone | read-only |
+
+The plan was four panes (core, stage, ops, reviewer). The window had two of its eight agent seats free on 2026-12-07, so core took ops' containment work, and the review runs as a command instead of a pane.
 
 Estimate: about 35 million tokens read across the three builders, plus the reviews.
 
