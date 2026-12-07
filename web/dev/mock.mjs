@@ -30,7 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const chain = [];
 let head = '0'.repeat(64);
 const subs = new Set();   // { visitor, res }
-const visitors = new Map();   // id -> { id, session, sessions:Set, trust, run, last:{}, approvals:Map }
+const visitors = new Map();   // secret -> { id, secret, session, sessions:Set, trust, run, last:{}, approvals:Map }
 
 function append(ev) {
   const body = { v: 1, ...ev, seq: chain.length + 1, t: new Date().toISOString() };
@@ -42,7 +42,8 @@ function append(ev) {
 }
 
 function visitorFrom(req) {
-  const m = (req.headers.cookie ?? '').match(/(?:^|;\s*)airlock_visitor=(v_[0-9a-f]{32})/);
+  // as the gateway (s1): the cookie is an opaque secret, never the visitor id that every event carries
+  const m = (req.headers.cookie ?? '').match(/(?:^|;\s*)airlock_visitor=(vs_[0-9a-f]{64})/);
   return (m && visitors.get(m[1])) || null;
 }
 
@@ -69,14 +70,21 @@ async function play(steps, ctx) {
     if (st.wait === 'expiry') { const g = ctx.grants[fill(st.grant, ctx)]; if (g) await sleep(Math.max(0, g.exp * 1000 - Date.now() + (st.offset ?? 1200))); continue; }
     if (st.await === 'approval') {
       const id = fill(st.approval, ctx);
-      const approve = await new Promise((resolve) => ctx.v.approvals.set(id, resolve));
-      await play(approve ? st.approve : st.deny, ctx);
+      // as the gateway (m2-9): with a grant held on the wire, the approval lapses when the hold lets go, a second before that grant's exp
+      const held = st.expire && ctx.held && ctx.grants[ctx.held];
+      const answer = await new Promise((resolve) => {
+        ctx.v.approvals.set(id, resolve);
+        if (held) setTimeout(() => { if (ctx.v.approvals.get(id) === resolve) { ctx.v.approvals.delete(id); resolve(null); } }, Math.max(0, held.exp * 1000 - 1000 - Date.now()));
+      });
+      await play(answer === null ? st.expire : answer ? st.approve : st.deny, ctx);
       continue;
     }
     await sleep(st.after / SPEED);
     const data = fill(st.data, ctx);
     const k = st.agent, i = ctx.room.agents.indexOf(k);
-    if (st.kind === 'grant' && data.action === 'issued') ctx.grants[data.grant] = data;
+    if (st.kind === 'grant' && data.action === 'issued') { ctx.grants[data.grant] = data; ctx.lastGrant = data.grant; }
+    if (st.kind === 'room' && data.step === 'hold') ctx.held = ctx.lastGrant;
+    if (st.kind === 'service' && data.service === 'trust' && data.scope === 'visitor') ctx.v.trust = data.state;   // room 9 cuts and restores it itself
     else if (st.kind === 'grant' && ctx.grants[data.grant]) { data.iat ??= ctx.grants[data.grant].iat; data.exp ??= ctx.grants[data.grant].exp; }
     append({ session: ctx.sessions[Math.max(0, i)], room: ctx.id, kind: st.kind, by: st.by, agent: ctx.vars[k] ?? null, data });
   }
@@ -84,6 +92,13 @@ async function play(steps, ctx) {
 
 function roomEvent(ctx, state, text, step = null) {
   append({ session: ctx.sessions[0], room: ctx.id, kind: 'room', by: 'gateway', agent: null, data: { room: ctx.id, state, step, position: null, text, agents: ctx.agents, owner: ctx.vars.owner } });
+}
+
+/** As the gateway's setPlug (s2): every real change to the plug is a service record in the visitor's own stream; no change, no record. */
+function plug(v, state, session, room) {
+  if (v.trust === state) return;
+  v.trust = state;
+  append({ session, room, kind: 'service', by: 'gateway', agent: null, data: { service: 'trust', state, scope: 'visitor', text: state === 'down' ? 'the Trust Authority is cut off for your sessions only' : 'the Trust Authority is back for your sessions' } });
 }
 
 let active = 0;
@@ -99,6 +114,7 @@ function start(v, id, edits) {
   v.run = run; active++;
   queueMicrotask(async () => {
     roomEvent(ctx, 'started', `room ${id} started: ${TITLES[id]}`);
+    if (id !== 'r9') plug(v, 'up', sessions[0], id);   // as the gateway (s2): any other room starts with trust plugged in, and says so
     let ok = true;
     try { await play(room.steps, ctx); } catch { ok = false; }
     await sleep(300 / SPEED);
@@ -116,8 +132,8 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://visitor'), p = url.pathname;
   let v = visitorFrom(req), m;
   if (req.method === 'POST' && p === '/api/session') {
-    if (!v) { v = { id: `v_${hex(16)}`, session: `se_${hex(8)}`, sessions: new Set(), trust: 'up', run: null, last: {}, approvals: new Map() }; v.sessions.add(v.session); visitors.set(v.id, v); }
-    return send(res, 200, { visitor: v.id, session: v.session }, { 'set-cookie': `airlock_visitor=${v.id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400` });
+    if (!v) { v = { id: `v_${hex(16)}`, secret: `vs_${hex(32)}`, session: `se_${hex(8)}`, sessions: new Set(), trust: 'up', run: null, last: {}, approvals: new Map() }; v.sessions.add(v.session); visitors.set(v.secret, v); }
+    return send(res, 200, { visitor: v.id, session: v.session }, { 'set-cookie': `airlock_visitor=${v.secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400` });
   }
   if (req.method === 'GET' && p === '/api/rooms')
     return send(res, 200, Object.keys(TITLES).map((id) => ({ id, title: TITLES[id], task: null, profile: null, edits: REC.edits[id] ?? {}, state: v?.run?.room === id ? v.run.state : 'idle', last: v?.last[id] ?? null })));
@@ -137,8 +153,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && p === '/api/rooms/r9/plug') {
     const b = await readBody(req);
     if (b.trust !== 'up' && b.trust !== 'down') return send(res, 400, { error: 'trust is up or down' });
-    v.trust = b.trust;
-    append({ session: v.session, room: 'r9', kind: 'service', by: 'gateway', agent: null, data: { service: 'trust', state: b.trust, scope: 'visitor', text: b.trust === 'down' ? 'the Trust Authority is cut off for your sessions only' : 'the Trust Authority is back for your sessions' } });
+    plug(v, b.trust, v.session, 'r9');
     return send(res, 200, { trust: b.trust });
   }
   if (req.method === 'GET' && p === '/events') {

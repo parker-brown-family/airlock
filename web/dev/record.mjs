@@ -5,6 +5,8 @@
 //   AIRLOCK_RUN=<dir with visitor.sock> node dev/record.mjs [r1 r2 …]     (default: every room the gateway lists)
 //
 // A room that asks a person is run twice, approving and then denying, and the two runs become one `await` step.
+// If that room also holds a grant on the wire (room 6), the gateway expires the approval when it lets the hold go,
+// so it is run a third time, unanswered, and that run becomes the step's `expire` branch.
 // Room 9 is run with the Trust Authority cut and then restored, and becomes one `if: trust-down` step. Pauses
 // longer than three seconds become a wait on the grant's deadline, so the mock keeps them with any grant lifetime.
 // It reads the gateway's answers and writes only this file; it holds no secret and decides nothing.
@@ -31,7 +33,7 @@ function call(method, path, body, cookie) {
   });
 }
 
-/** One run of one room, as a new visitor. `approve` answers any approval; `trust` sets the plug first. */
+/** One run of one room, as a new visitor. `approve` answers any approval (null leaves it unanswered); `trust` sets the plug first. */
 async function capture(room, { approve = true, trust = null } = {}) {
   const s = await call('POST', '/api/session', {});
   const cookie = s.cookie, events = [];
@@ -44,7 +46,7 @@ async function capture(room, { approve = true, trust = null } = {}) {
         const block = buf.slice(0, i); buf = buf.slice(i + 2);
         const line = block.split('\n').find((l) => l.startsWith('data: ')); if (!line) continue;
         const ev = JSON.parse(line.slice(6)); events.push(ev);
-        if (ev.kind === 'approval' && ev.data.state === 'pending') await call('POST', `/api/approvals/${ev.data.approval}`, { approve }, cookie);
+        if (ev.kind === 'approval' && ev.data.state === 'pending' && approve !== null) await call('POST', `/api/approvals/${ev.data.approval}`, { approve }, cookie);
         if (ev.kind === 'room' && ev.room === room && ['finished', 'failed'].includes(ev.data.state)) done();
       }
     });
@@ -79,10 +81,12 @@ function toSteps(events, poison) {
     return x;
   };
   const steps = [], grants = new Map();
-  let last = null;
+  let last = null, started = false;
   for (const e of events) {
+    if (e.kind === 'room' && e.data.state === 'started') started = true;
     if (e.kind === 'room' && e.data.state !== 'step') { owner ??= e.data.owner; continue; }   // the mock writes these itself
-    if (e.kind === 'service' && e.by === 'gateway') continue;                                    // the plug, also the mock's
+    // the plug the visitor sets before a run is the mock's to write; room 9's own cut and restore, mid-run, are recorded
+    if (e.kind === 'service' && e.by === 'gateway' && !started) continue;
     owner ??= e.data?.owner?.startsWith?.('visitor:') ? e.data.owner : null;
     const t = Date.parse(e.t);
     if (e.kind === 'grant' && e.data.action === 'issued') grants.set(e.data.grant, e.data.exp);
@@ -118,7 +122,12 @@ for (const id of want) {
       const A = toSteps(a, poison), D = toSteps(d, poison);
       const at = A.steps.findIndex((s) => s.kind === 'approval' && s.data.state === 'pending');
       const dt = D.steps.findIndex((s) => s.kind === 'approval' && s.data.state === 'pending');
-      REC[id] = { agents: A.agents, steps: [...A.steps.slice(0, at + 1), { await: 'approval', approval: A.steps[at].data.approval, approve: A.steps.slice(at + 1), deny: D.steps.slice(dt + 1) }] };
+      const wait = { await: 'approval', approval: A.steps[at].data.approval, approve: A.steps.slice(at + 1), deny: D.steps.slice(dt + 1) };
+      if (a.some((e) => e.kind === 'room' && e.data.step === 'hold')) {
+        const X = toSteps(await capture(id, { approve: null }), poison);
+        wait.expire = X.steps.slice(X.steps.findIndex((s) => s.kind === 'approval' && s.data.state === 'pending') + 1);
+      }
+      REC[id] = { agents: A.agents, steps: [...A.steps.slice(0, at + 1), wait] };
     }
   }
   console.log(id, 'recorded');

@@ -24,7 +24,7 @@ When core changes a room, record it again with the real stack running:
 AIRLOCK_RUN=../run node dev/record.mjs r6
 ```
 
-With no room named, it records every room the gateway lists. A room that asks a person is recorded approving and denying; room 9 with the plug cut and restored. Every id becomes a placeholder the mock fills in afresh.
+With no room named, it records every room the gateway lists. A room that asks a person is recorded approving and denying, and room 6, which holds a grant on the wire, also unanswered, since its approval lapses when the hold lets go. Room 9 is recorded with the plug cut and restored; the room's own cut and restore records are kept, and the switch the visitor sets before a run is left to the mock. Every id becomes a placeholder the mock fills in afresh.
 
 ## Edit it
 
@@ -52,7 +52,7 @@ Headless Chromium only, no window. The tests check that every room runs to the e
 - Room events carry no pass flag, so the stage judges a room from the codes `rooms/README.md` says it must show (`public/rooms.js`, `EXPECT`).
 - Room 8's leak is an `egress` event with caller `plain`, verdict `allowed`, routed `paste`.
 - A room the gateway does not list in `GET /api/rooms` is shown as not offered, and its Run button stays off.
-- Rooms 4 and 6 end one of two ways, approved or denied; `EXPECT` lists both endings.
+- Rooms 4 and 6 end one of two ways, approved or denied; `EXPECT` lists both endings. Room 6 unanswered ends `approval-denied` too, when the held grant is let go, and the approval card counts down to that moment from the grant's own `exp`. The approval record carries no deadline of its own; the card reads one (`expires_at`) if the gateway ever sends it, and room 4's card says it has none.
 - A grant refused after check 4 is spent, because the executor reserves its one-time number at check 4.
 
 The look is ported from Halo's site, another of our projects (its repository is private). Fonts are OFL (`public/fonts/`). The wallpapers are three Deep Quiet paintings under MIT (`public/walls/LICENSE`, `CREDITS.md`).
