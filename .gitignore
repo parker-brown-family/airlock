@@ -8,3 +8,4 @@ vault/
 ledger/
 dist/
 .DS_Store
+state/
