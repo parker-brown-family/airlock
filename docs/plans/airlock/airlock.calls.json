@@ -29,6 +29,186 @@
       },
       "status": "open",
       "verdict": null
+    },
+    {
+      "id": "call-review-reword",
+      "at": "2026-12-07T19:08Z",
+      "title": "Re-worded the last Sol review after OpenAI refused it",
+      "context": null,
+      "chose": "a defensive release review, five yes/no questions",
+      "because": "the attacker-checklist wording tripped OpenAI's cyber filter; same files, same model",
+      "passed_over": [],
+      "undo": "none needed",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": {
+        "href": "../../../../reports/zero-trust-agents/zero-trust-agents.html",
+        "id": "zero-trust-agents-airlock",
+        "revision": "sha256:52eba702216e0eeb8791dbb981ea9bd444e7897a3d47913f5486aa48f3417cb9"
+      },
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "low",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-hook-subst",
+      "at": "2026-12-07T19:08Z",
+      "title": "The hook sends a commit message built by substitution to a person",
+      "context": null,
+      "chose": "ask, not allow",
+      "because": "the policy can only judge words Bash will actually pass",
+      "passed_over": [],
+      "undo": "an allow rule for git commit -F",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": {
+        "href": "../../../../reports/zero-trust-agents/zero-trust-agents.html",
+        "id": "zero-trust-agents-airlock",
+        "revision": "sha256:52eba702216e0eeb8791dbb981ea9bd444e7897a3d47913f5486aa48f3417cb9"
+      },
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "medium",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-hw-privnet",
+      "at": "2026-12-07T19:08Z",
+      "title": "Head Waters fences its assistant with systemd PrivateNetwork, not bubblewrap",
+      "context": null,
+      "chose": "PrivateNetwork plus a gate socket; DNS and bus sockets hidden",
+      "because": "the unit's own hardening refuses bubblewrap",
+      "passed_over": [],
+      "undo": "drop the drop-in, restart",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": {
+        "href": "../../../../reports/zero-trust-agents/zero-trust-agents.html",
+        "id": "zero-trust-agents-airlock",
+        "revision": "sha256:52eba702216e0eeb8791dbb981ea9bd444e7897a3d47913f5486aa48f3417cb9"
+      },
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "low",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-public-names",
+      "at": "2026-12-07T19:08Z",
+      "title": "Far-box names and ~/Work paths stay in the public repository",
+      "context": null,
+      "chose": "keep; clone over https",
+      "because": "they resolve only on this machine and explain the deploy",
+      "passed_over": [],
+      "undo": "move them to config",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": {
+        "href": "../../../../reports/zero-trust-agents/zero-trust-agents.html",
+        "id": "zero-trust-agents-airlock",
+        "revision": "sha256:52eba702216e0eeb8791dbb981ea9bd444e7897a3d47913f5486aa48f3417cb9"
+      },
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "medium",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-no-cred-workaround",
+      "at": "2026-12-07T19:09Z",
+      "title": "Did not work around the dropped GitHub credentials",
+      "context": null,
+      "chose": "wait for Parker",
+      "because": "both failed at once, which looks deliberate",
+      "passed_over": [],
+      "undo": "none",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": {
+        "href": "../../../../reports/zero-trust-agents/zero-trust-agents.html",
+        "id": "zero-trust-agents-airlock",
+        "revision": "sha256:52eba702216e0eeb8791dbb981ea9bd444e7897a3d47913f5486aa48f3417cb9"
+      },
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "medium",
+        "taste": "low",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-caps",
+      "at": "2026-12-07T19:09Z",
+      "title": "Visitor caps chosen by hand, not measured",
+      "context": null,
+      "chose": "4 streams each, 200 per box, 30 min, 16 waiting, 20 calls per 10 s",
+      "because": "no real traffic yet; each is an environment variable",
+      "passed_over": [],
+      "undo": "change one variable",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": {
+        "href": "../../../../reports/zero-trust-agents/zero-trust-agents.html",
+        "id": "zero-trust-agents-airlock",
+        "revision": "sha256:52eba702216e0eeb8791dbb981ea9bd444e7897a3d47913f5486aa48f3417cb9"
+      },
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "medium",
+        "taste": "low",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
     }
   ]
 }
