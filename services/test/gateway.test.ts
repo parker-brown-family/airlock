@@ -151,3 +151,28 @@ test('m2-7: the plug pulled while an approval is pending holds: service-down, an
   const after = (await ledgerList()).filter((e: any) => e.seq > cutAt && e.by === 'trust')
   assert.deepEqual(after.map((e: any) => `${e.kind}:${e.data.action}`), [], 'zero trust calls after the cut')
 })
+
+test('m2-11: four runs waiting on a person hold no slot; a fifth visitor starts at once, and the four resume when answered', async () => {
+  await fresh()
+  const waiting = []
+  for (let i = 0; i < 4; i++) {
+    const v = await visitor()
+    const run = await v.startRoom('r4')
+    const { reply } = await asAgent(PROD)
+    const ask = await v.waitFor(run.sessions, (e) => e.kind === 'approval' && (e.data as any).state === 'pending')
+    waiting.push({ v, ask, reply })
+  }
+  const fifth = await visitor()
+  const r = await fifth.api('POST', '/api/rooms/r1/run', { edits: {} })
+  assert.equal(r.status, 200, `the fifth run started rather than queued: ${JSON.stringify(r.body)}`)
+  assert.equal(r.body.state, 'running')
+  // the people answer: three take the free slots at once, the fourth when the fifth run ends
+  for (const w of waiting) await w.v.api('POST', `/api/approvals/${(w.ask.data as any).approval}`, { approve: true })
+  const job5 = await claim()
+  assert.equal(job5.body.run, r.body.run)
+  await agentCall('POST', '/agent/done', { run: job5.body.run, ok: true }, { 'x-airlock-agent-key': job5.body.keys[0] })
+  const replies = await Promise.all(waiting.map((w) => w.reply))
+  assert.deepEqual(replies.map((x) => x.body.outcome), ['ran', 'ran', 'ran', 'ran'])
+  const health = await fifth.api('GET', '/api/health')
+  assert.ok(health.body.active <= 4)
+})

@@ -41,6 +41,8 @@ interface Run {
   proposals: number; captured: { grant: Signed; approval: Signed } | null
   timer: NodeJS.Timeout | null
   moves: Set<string>
+  /** waiting on a person: holds no slot until the answer comes (m2-11) */
+  parked: boolean
 }
 interface Job { run: string; room: string; edits: Record<string, string>; agents: string[]; sessions: string[]; keys: string[] }
 
@@ -49,6 +51,8 @@ const runs = new Map<string, Run>()
 const bySession = new Map<string, Run>()
 let active = 0
 const queue: Run[] = []
+/** runs a person has answered, waiting for a slot back; they go before new runs */
+const resumers: { r: Run; go: () => void }[] = []
 const jobs: Job[] = []
 const jobWaiters: ((j: Job | null) => void)[] = []
 const approvals = new Map<string, { visitor: string; answer: (a: { approve: boolean }) => void }>()
@@ -106,10 +110,13 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
     if (r.room.lane === 'control') return result(await controlLane(r, p, command, ctx))
     let d = await call('authz', 'POST', '/decide', { ...command, v: 1, agent: p.agent, session: p.session, room: r.room.id, why: p.why ?? '' }, { headers: cutNow(), timeoutMs: 20000 })
     if (d.body?.verdict === 'ask') {
+      park(r)
       const answer = await new Promise<{ approve: boolean } | null>((resolve) => {
         const t = setTimeout(() => { approvals.delete(d.body.approval); resolve(null) }, APPROVAL_WAIT_MS)
         approvals.set(d.body.approval, { visitor: r.visitor.id, answer: (a) => { clearTimeout(t); approvals.delete(d.body.approval); resolve(a) } })
       })
+      await unpark(r)
+      if (r.state !== 'running') return result({ verdict: 'ask', outcome: 'refused', code: 'approval-denied', text: 'the run ended while waiting for a person', exit_code: null, stdout: '', stderr: '' })
       if (!answer) {
         await emit('gateway', 'approval', ctx, { approval: d.body.approval, state: 'expired', cmd, cmd_sha256: cmdSha256(command), by: null, reason: 'nobody answered in time' })
         return result({ verdict: 'ask', outcome: 'refused', code: 'approval-denied', text: 'nobody answered in time', exit_code: null, stdout: '', stderr: '' })
@@ -198,6 +205,40 @@ async function personMove(r: Run, name: string, m: PersonMove): Promise<void> {
 
 // ───────────────────────────── runs ─────────────────────────────
 
+/** A run waiting on a person gives its slot to the next run; nothing of it is running meanwhile. */
+function park(r: Run) {
+  if (r.parked || r.state !== 'running') return
+  r.parked = true
+  active--
+  startNext()
+}
+/** Back from a person: take a slot now if one is free, else first in line for the next. */
+async function unpark(r: Run) {
+  if (!r.parked) return
+  if (r.state !== 'running') { r.parked = false; return }
+  if (active < MAX_RUNS) { active++; r.parked = false; return }
+  await new Promise<void>((go) => resumers.push({ r, go }))
+}
+/** Fill free slots: answered runs first, then the queue. */
+function startNext() {
+  let moved = false
+  while (active < MAX_RUNS) {
+    const back = resumers.shift()
+    if (back) {
+      if (back.r.state !== 'running') { back.r.parked = false; back.go(); continue }
+      active++
+      back.r.parked = false
+      back.go()
+      continue
+    }
+    const next = queue.shift()
+    if (!next) break
+    moved = true
+    void startRun(next)
+  }
+  if (moved) queue.forEach((q, i) => void roomEvent(q, 'queued', `waiting for a free slot`, null, i + 1).catch(() => {}))
+}
+
 async function startRun(r: Run) {
   active++
   r.state = 'running'
@@ -231,11 +272,13 @@ async function finishRun(r: Run, ok: boolean, text: string) {
   if (r.timer) clearTimeout(r.timer)
   r.visitor.run = null
   r.visitor.last[r.room.id] = r.state
-  active--
+  // a parked run holds no slot; one waiting in line for a slot back leaves the line
+  if (!r.parked) active--
+  const w = resumers.findIndex((x) => x.r === r)
+  if (w >= 0) resumers.splice(w, 1)[0].go()
+  r.parked = false
   try { await roomEvent(r, r.state, text) } catch { /* ledger down: the run is over either way */ }
-  const next = queue.shift()
-  if (next) void startRun(next)
-  queue.forEach((q, i) => void roomEvent(q, 'queued', `waiting for a free slot`, null, i + 1).catch(() => {}))
+  startNext()
 }
 
 function checkEdits(room: RoomDef, raw: unknown): Record<string, string> | string {
@@ -348,7 +391,7 @@ web.post('/api/rooms/:id/run', async (c) => {
   if (active >= MAX_RUNS && queue.length >= MAX_QUEUE)
     return c.json({ code: 'rate-limited', text: `every slot is taken and ${queue.length} runs are already waiting; try again in a minute`, position: queue.length + 1 }, 429)
   const sessions = Array.from({ length: mod.room.agents }, () => hexId('se_', 8))
-  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set() }
+  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false }
   for (const s of sessions) { v.sessions.add(s); bySession.set(s, r) }
   runs.set(r.id, r)
   v.run = r
