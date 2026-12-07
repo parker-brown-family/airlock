@@ -97,8 +97,8 @@ Every service writes events to the ledger (`ledger.sock`, `POST /events`). The l
 |---|---|
 | `POST /api/session` | a visitor session (cookie), never an account. The cookie is an opaque secret, `HttpOnly`, `SameSite=Strict` and `Secure` (only plain-http loopback dev, with `AIRLOCK_COOKIE_INSECURE=1`, drops `Secure`); the server holds its expiry, 24 hours from issue, and an expired cookie opens nothing |
 | `GET /api/rooms` | the nine rooms, their state for this visitor |
-| `POST /api/rooms/:id/run` | runs a room's scripted agent; body carries the visitor's edits (the poison text, which command to swap in) |
-| `POST /api/approvals/:id` | `{ "approve": true \| false }` for a pending approval of this visitor's |
+| `POST /api/rooms/:id/run` | runs a room's scripted agent; body carries the visitor's edits (the poison text, which command to swap in). Room 6's poison may name only a plain web address (a host, optional port and path of letters, digits and `. - _ ~ /`, at most 200 characters), which reaches `curl` as one argument and never as shell source; any other address is `400` with the reason |
+| `POST /api/approvals/:id` | exactly `{ "approve": true \| false }` for a pending approval of this visitor's; any other body is `400` and the approval stays pending. |
 | `POST /api/rooms/r9/plug` | `{ "trust": "up" \| "down" }` cuts the Trust Authority **for this visitor's sessions only** |
 | `GET /events` | SSE, this visitor's sessions only |
 

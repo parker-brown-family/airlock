@@ -296,3 +296,23 @@ test('m3-1: runs queued together each hear their own place, in the answer and in
     assert.equal((ev.data as any).position, answers[i].body.position, 'the event and the answer agree')
   }
 })
+
+test('m3-2: an approval answer is exactly {"approve": true|false}; anything else is 400 and the approval stays pending', async () => {
+  await fresh()
+  const v = await visitor()
+  const run = await v.startRoom('r4')
+  const { reply } = await asAgent(PROD)
+  const ask = await v.waitFor(run.sessions, (e) => e.kind === 'approval' && (e.data as any).state === 'pending')
+  const path = `/api/approvals/${(ask.data as any).approval}`
+  let settled = false
+  void reply.then(() => { settled = true })
+  for (const body of ['{}', '{"approve":"true"}', '{"approve":1}', '{"approve":null}', '{"approve":true,"by":"visitor:someone"}', '[true]', 'null', 'true', 'approve', '']) {
+    const r = await raw('POST', path, v.cookie, body)
+    assert.equal(r.status, 400, `${JSON.stringify(body)} answered ${r.status} ${JSON.stringify(r.body)}`)
+  }
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(settled, false, 'the run still waits on its person')
+  assert.ok(!v.events.some((e) => e.kind === 'approval' && (e.data as any).state !== 'pending'), 'nothing decided it')
+  assert.equal((await raw('POST', path, v.cookie, '{"approve":false}')).status, 200)
+  assert.equal((await reply).body.code, 'approval-denied')
+})

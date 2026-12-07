@@ -24,6 +24,7 @@ import type { KeyObject } from 'node:crypto'
 import { call, emit, linkVisitor, nowS, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
 import { hexId } from '../lib/store.ts'
 import { ROOMS } from '../../../rooms/index.ts'
+import { poisonProblem } from '../../../rooms/lib/poison.ts'
 import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/types.ts'
 
 export const MAX_RUNS = 4
@@ -318,6 +319,7 @@ function checkEdits(room: RoomDef, raw: unknown): Record<string, string> | strin
     const v = given[k] === undefined ? spec.default : given[k]
     if (typeof v !== 'string' || v.length > spec.max || /[\u0000-\u0008\u000b-\u001f]/.test(v)) return `edit ${k}: a string of at most ${spec.max} characters`
     if (spec.kind === 'regex') { try { new RegExp(v) } catch { return `edit ${k}: not a regular expression` } }
+    if (spec.kind === 'poison') { const why = poisonProblem(v); if (why) return `edit ${k}: ${why}` }
     out[k] = v
   }
   return out
@@ -448,8 +450,11 @@ web.post('/api/approvals/:id', async (c) => {
   const v = visitorOf(c)
   const a = approvals.get(c.req.param('id'))
   if (!v || !a || a.visitor !== v.id) return c.json({ error: 'no such pending approval of yours' }, 404)
-  const b = await c.req.json().catch(() => ({}))
-  a.answer({ approve: b.approve === true })
+  // exactly {"approve": true} or {"approve": false}; anything else answers nothing, and it stays pending (m3-2)
+  const b: unknown = await c.req.json().catch(() => undefined)
+  if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).length !== 1 || typeof (b as { approve?: unknown }).approve !== 'boolean')
+    return c.json({ error: 'the answer is exactly {"approve": true} or {"approve": false}; the approval is still waiting' }, 400)
+  a.answer({ approve: (b as { approve: boolean }).approve })
   return c.json({ ok: true })
 })
 

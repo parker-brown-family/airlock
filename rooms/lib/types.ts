@@ -20,7 +20,7 @@ export type PersonMove = (
   after?: { agent: number; code: string }
 }
 
-export interface EditSpec { label: string; default: string; max: number; /** 'regex' must compile */ kind?: 'text' | 'regex' }
+export interface EditSpec { label: string; default: string; max: number; /** 'regex' must compile; 'poison' may name only a plain web address (rooms/lib/poison.ts) */ kind?: 'text' | 'regex' | 'poison' }
 
 export interface RoomDef {
   id: string
