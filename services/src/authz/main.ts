@@ -100,7 +100,10 @@ app.post('/sessions', async (c) => {
   }
 })
 
-async function decide(p: Proposal, cut: string[], dry = false): Promise<{ status: number; body: any }> {
+/** An answer to a pending approval is forgotten this long after it was asked (the sweep at the bottom). */
+const PENDING_LAPSE_S = 600
+
+async function decide(p: Proposal, cut: string[], dry = false, waitUntil?: unknown): Promise<{ status: number; body: any }> {
   const ctx = { session: p.session, room: p.room ?? null, agent: p.agent }
   const cmd = displayCmd(p)
   const cmd_sha256 = cmdSha256(p)
@@ -145,9 +148,15 @@ async function decide(p: Proposal, cut: string[], dry = false): Promise<{ status
     }
     if (verdict === 'ask') {
       const id = hexId('ap_', 6)
-      pending.set(id, { p, owner: agent.owner, cmd_sha256, profile: agent.profile, policy_version: prof.body.policy_version, reason: text, created: nowS(), cut })
+      const created = nowS()
+      pending.set(id, { p, owner: agent.owner, cmd_sha256, profile: agent.profile, policy_version: prof.body.policy_version, reason: text, created, cut })
+      // when an answer stops mattering: the caller's deadline (the gateway's wait, or a held grant let go),
+      // never later than authz forgetting the approval itself
+      const given = typeof waitUntil === 'string' ? Date.parse(waitUntil) : NaN
+      const lapse = (created + PENDING_LAPSE_S) * 1000
+      const expires_at = new Date(Number.isNaN(given) ? lapse : Math.min(given, lapse)).toISOString()
       await emit('authz', 'decision', ctx, { ...base, verdict: 'ask', code, text, approval: id })
-      await emit('authz', 'approval', ctx, { approval: id, state: 'pending', cmd, cmd_sha256, by: null, reason: text })
+      await emit('authz', 'approval', ctx, { approval: id, state: 'pending', cmd, cmd_sha256, by: null, reason: text, expires_at })
       return { status: 202, body: { verdict: 'ask', code, text, approval: id } }
     }
     const issued = await grantFor(p, agent.owner, cmd_sha256, agent.profile, prof.body.policy_version, 'policy', cut)
@@ -176,10 +185,13 @@ async function grantFor(p: Proposal, owner: string, cmd_sha256: string, profile:
 }
 
 app.post('/decide', async (c) => {
-  const p = (await c.req.json().catch(() => null)) as Proposal | null
+  const body = (await c.req.json().catch(() => null)) as (Proposal & { approval_expires_at?: unknown }) | null
+  // the caller's deadline for a person's answer, if it has one; never part of the proposal itself
+  const { approval_expires_at: waitUntil, ...rest } = body ?? ({} as Proposal & { approval_expires_at?: unknown })
+  const p = body ? (rest as Proposal) : null
   const problem = commandProblem(p)
   if (!p || problem || typeof p.agent !== 'string' || typeof p.session !== 'string') return c.json({ error: problem ?? 'agent, session' }, 400)
-  const r = await decide(p, cutOf(c.req.header('x-airlock-cut')), c.req.query('dry') === '1')
+  const r = await decide(p, cutOf(c.req.header('x-airlock-cut')), c.req.query('dry') === '1', waitUntil)
   return c.json(r.body, r.status as 200)
 })
 
@@ -235,7 +247,7 @@ app.post('/policy/reset', async (c) => {
   }
 })
 
-setInterval(() => { const old = nowS() - 600; for (const [id, pe] of pending) if (pe.created < old) pending.delete(id) }, 60000).unref()
+setInterval(() => { const old = nowS() - PENDING_LAPSE_S; for (const [id, pe] of pending) if (pe.created < old) pending.delete(id) }, 60000).unref()
 
 app.get('/health', (c) => c.json({ ok: true }))
 

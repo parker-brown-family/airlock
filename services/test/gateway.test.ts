@@ -387,3 +387,19 @@ test('m3-4: the line of answered runs waiting to resume is capped; past it the a
   assert.equal((await waiting[1].v.api('POST', waiting[1].path, { approve: true })).status, 200, 'the approval was still pending')
   waiting[1].reply.catch(() => {}) // in line for a slot when the stack stops
 })
+
+test('a pending approval carries expires_at, the gateway\'s real deadline, and the gateway lets it go then', async () => {
+  await fresh({ AIRLOCK_APPROVAL_WAIT_MS: '3000' })
+  const v = await visitor()
+  const run = await v.startRoom('r4')
+  const { reply } = await asAgent(PROD)
+  const ask = await v.waitFor(run.sessions, (e) => e.kind === 'approval' && (e.data as any).state === 'pending')
+  const due = Date.parse((ask.data as any).expires_at)
+  assert.ok(!Number.isNaN(due), `an ISO time: ${(ask.data as any).expires_at}`)
+  const ahead = due - Date.parse(ask.t)
+  assert.ok(ahead > 2000 && ahead <= 3000, `the gateway's 3 s wait, less the time the decision took: ${ahead} ms`)
+  assert.match((await reply).body.text, /nobody answered in time/)
+  const gone = v.events.find((e) => e.kind === 'approval' && (e.data as any).state === 'expired')
+  assert.ok(gone, 'expired')
+  assert.ok(Math.abs(Date.parse(gone!.t) - due) < 1000, `let go at its deadline: ${Date.parse(gone!.t) - due} ms off`)
+})

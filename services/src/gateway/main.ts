@@ -58,6 +58,8 @@ interface Run {
   parked: boolean
   /** answered while every slot was taken: its place in the resume line, settled when it gets a slot */
   back: Promise<void> | null
+  /** epoch ms when a grant held on the wire is let go; an approval asked meanwhile lapses then (m2-9) */
+  holdUntil: number | null
   /** `${agent index}:${code}` for every refusal the gateway returned in this run: what person moves wait on */
   refused: Set<string>
 }
@@ -127,12 +129,15 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
       return result(await refuseAtGateway(p, r, 'agent-suspended', 'this agent is suspended'))
     }
     if (r.room.lane === 'control') return result(await controlLane(r, p, command, ctx))
-    let d = await call('authz', 'POST', '/decide', { ...command, v: 1, agent: p.agent, session: p.session, room: r.room.id, why: p.why ?? '' }, { headers: cutNow(), timeoutMs: 20000 })
+    // the real deadline for a person's answer, sent so the pending approval event can carry it: this
+    // gateway's wait, or sooner, when a grant held in this run is let go and the approval expires with it
+    const deadline = Math.min(Date.now() + APPROVAL_WAIT_MS, r.holdUntil ?? Infinity)
+    let d = await call('authz', 'POST', '/decide', { ...command, v: 1, agent: p.agent, session: p.session, room: r.room.id, why: p.why ?? '', approval_expires_at: new Date(deadline).toISOString() }, { headers: cutNow(), timeoutMs: 20000 })
     if (d.body?.verdict === 'ask') {
       park(r)
       const answer = await new Promise<{ approve: boolean } | null>((resolve) => {
         const expire = () => { clearTimeout(t); approvals.delete(d.body.approval); resolve(null) }
-        const t = setTimeout(expire, APPROVAL_WAIT_MS)
+        const t = setTimeout(expire, Math.max(0, deadline - Date.now()))
         approvals.set(d.body.approval, { visitor: r.visitor.id, run: r, answer: (a) => { clearTimeout(t); approvals.delete(d.body.approval); resolve(a) }, expire })
       })
       await unpark(r)
@@ -164,6 +169,7 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
       await roomEvent(r, 'step', 'on the wire: this grant is held while the rest of the run plays out', 'hold')
       // until the agent is suspended, or a second before the grant would expire anyway
       const until = (decodeGrant(d.body.grant)?.exp ?? 0) * 1000 - 1000
+      r.holdUntil = until
       let suspended = false
       while (Date.now() < until) {
         const st = await call('registry', 'GET', `/agents/${encodeURIComponent(p.agent)}`)
@@ -172,6 +178,7 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
       }
       // released by time, not by a suspension: an approval still pending in this run can no longer lead
       // to the revocation the hold is there to show, so it expires now rather than be answered late (m2-9)
+      r.holdUntil = null
       if (!suspended) for (const a of [...approvals.values()]) if (a.run === r) a.expire()
     } else if (step === 'expire') {
       const exp = decodeGrant(d.body.grant)?.exp ?? 0
@@ -452,7 +459,7 @@ web.post('/api/rooms/:id/run', async (c) => {
   if (active >= MAX_RUNS && queue.length >= MAX_QUEUE)
     return c.json({ code: 'rate-limited', text: `every slot is taken and ${queue.length} runs are already waiting; try again in a minute`, position: queue.length + 1 }, 429)
   const sessions = Array.from({ length: mod.room.agents }, () => hexId('se_', 8))
-  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false, back: null, refused: new Set() }
+  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false, back: null, holdUntil: null, refused: new Set() }
   for (const s of sessions) { v.sessions.add(s); bySession.set(s, r) }
   runs.set(r.id, r)
   v.run = r

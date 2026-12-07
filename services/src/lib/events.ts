@@ -72,6 +72,8 @@ export interface ApprovalData {
   by: string | null
   /** the sentence the profile gives for asking */
   reason: string
+  /** pending only: when an answer stops mattering, as an ISO time (the gateway's wait, or a held grant let go) */
+  expires_at?: string
 }
 
 /** `grant`, by trust: a grant issued, checked or revoked. The signed document never appears here. */
