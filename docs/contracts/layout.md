@@ -13,12 +13,12 @@ Every service is its own Node process (Node 26 runs TypeScript directly; no buil
 | `trust` | `trust.sock` | its private key (ro), `state/trust/` (rw) | registry, ledger |
 | `executor` | `executor.sock` | public keys (ro), **`vault/` (ro)**, `targets/` (ro, copied per run) | trust, ledger, egress |
 | `monitor` | `monitor.sock` | none | ledger, registry, trust |
-| `gateway` | `gateway.sock` | none | registry, authz, executor, ledger |
+| `gateway` | `gateway.sock` (agents only) and `visitor.sock` (the visitor API and `/events`, for `web` only) | none | registry, authz, executor, ledger |
 | `agents` | none | the room scripts (ro) | **gateway only** |
-| `egress` | `egress.sock` | `policy/egress.json` (ro) | the internet, but only the hosts on its list |
-| `web` | TCP `127.0.0.1:8790` | `web/dist/` (ro) | gateway, ledger (SSE) |
+| `egress` | one per caller: `egress/authz.sock`, `egress/executor.sock`, `egress/sandbox/<id>.sock` per command container | `policy/egress.json` (ro) | the internet, but only the hosts on its list |
+| `web` | TCP `127.0.0.1:8790` | `web/dist/` (ro) | gateway (`visitor.sock`), ledger (SSE) |
 
-Each command the executor runs gets its own fresh bubblewrap container: a copy of the target, a tmpfs home, no network but a bind of `egress.sock`, a CPU-time and memory limit, a 20-second wall clock, and `--die-with-parent`.
+Each command the executor runs gets its own fresh bubblewrap container: a copy of the target, a tmpfs home, no network but a bind of its own egress socket, a CPU-time and memory limit, a 20-second wall clock, and `--die-with-parent`.
 
 The vault is a directory of files readable by the executor's container only. On the far box, no other container mounts it, so "the agent cannot read the key" is a fact a test can check by trying (room 6 and `containment/tests/`).
 
