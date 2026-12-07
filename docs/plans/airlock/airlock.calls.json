@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "kind": "briefing-calls",
+  "calls": [
+    {
+      "id": "call-edge",
+      "at": "2026-12-07T16:58Z",
+      "title": "A Worker on brownfamilysports.com fronts Airlock's own tunnel",
+      "context": "Measured: the far box cert.pem's API token lists only phys-see-o.app; wrangler's OAuth has workers_routes write",
+      "chose": "Worker custom domain proxying to a hidden tunnel hostname with a secret header",
+      "because": "the far box's tunnel login sees only phys-see-o.app; wrangler can add the custom domain unattended",
+      "passed_over": [
+        "a cloudflared login for brownfamilysports.com in Parker's browser"
+      ],
+      "undo": "delete the Worker and the tunnel",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": null,
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "medium",
+        "taste": "low",
+        "posture": "relaxed",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    }
+  ]
+}
