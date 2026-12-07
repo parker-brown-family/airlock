@@ -9,6 +9,8 @@ Environment=PATH=@NODE_BIN@:/usr/bin
 Environment=AIRLOCK_RUN=%t/airlock
 Environment=HOST=127.0.0.1
 Environment=PORT=8790
+# refuse to start without the edge secret from web.env, rather than serve the origin unguarded (m3-3)
+Environment=AIRLOCK_REQUIRE_EDGE=1
 EnvironmentFile=@CONF@/web.env
 ExecStart=@NODE_BIN@/node server.ts
 Restart=always

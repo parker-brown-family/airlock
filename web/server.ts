@@ -25,7 +25,10 @@ const VISITOR = join(RUN, 'visitor.sock');
 const PORT = Number(process.env.PORT ?? 8790);
 const HOST = process.env.HOST ?? '127.0.0.1';
 const MAX_BODY = 16 * 1024;   // the largest visitor edit is the poison text, which the rooms cap at 2,000 characters
-const EDGE_SECRET = process.env.AIRLOCK_EDGE_SECRET || null;
+const EDGE_SECRET = process.env.AIRLOCK_EDGE_SECRET?.trim() || null;
+/** Behind the edge (the far box's unit sets AIRLOCK_REQUIRE_EDGE=1, and so does NODE_ENV=production) the server will not
+ *  start without a secret: an unset or empty one would switch the edge check off and leave the origin open (m3-3). */
+const REQUIRE_EDGE = process.env.AIRLOCK_REQUIRE_EDGE === '1' || process.env.NODE_ENV === 'production';
 /** Constant time whatever the lengths: both sides are hashed to 32 bytes first. */
 const digest = (s: string) => createHash('sha256').update(s).digest();
 const fromEdge = (given: string | undefined) => given != null && EDGE_SECRET != null && timingSafeEqual(digest(given), digest(EDGE_SECRET));
@@ -137,5 +140,9 @@ app.notFound(async (c) => {
 });
 
 if (import.meta.main) {
+  if (REQUIRE_EDGE && !EDGE_SECRET) {
+    console.error('airlock web: AIRLOCK_REQUIRE_EDGE (or NODE_ENV=production) is set but AIRLOCK_EDGE_SECRET is unset or empty; refusing to start, since the origin would answer anyone');
+    process.exit(1);
+  }
   serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (i) => console.log(`airlock web on http://${HOST}:${i.port}, visitor socket ${VISITOR}`));
 }

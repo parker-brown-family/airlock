@@ -25,6 +25,12 @@ const SECURITY: Record<string, string> = {
   'cross-origin-resource-policy': 'same-origin',
 };
 
+/** The origin as scheme, host and port only, or null if AIRLOCK_ORIGIN is missing or is not an http(s) URL. */
+function originOf(v: string | undefined): string | null {
+  if (!v) return null;
+  try { const u = new URL(v); return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : null; } catch { return null; }
+}
+
 function refuse(status: number, code: string, text: string, extra: Record<string, string> = {}): Response {
   const h = new Headers({ 'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY, ...extra });
   return new Response(JSON.stringify({ code, text }), { status, headers: h });
@@ -32,7 +38,8 @@ function refuse(status: number, code: string, text: string, extra: Record<string
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const secret = env.AIRLOCK_EDGE_SECRET, origin = env.AIRLOCK_ORIGIN;
+    const secret = env.AIRLOCK_EDGE_SECRET;
+    const origin = originOf(env.AIRLOCK_ORIGIN);
     if (!secret || !origin) return refuse(503, 'service-down', 'The edge is not configured, so nothing is passed on.');
     if (!['GET', 'HEAD', 'POST'].includes(request.method)) return refuse(405, 'method-not-allowed', 'Airlock answers GET, HEAD and POST.', { allow: 'GET, HEAD, POST' });
 
@@ -52,7 +59,11 @@ export default {
     headers.set('x-forwarded-for', ip);
     headers.set('x-forwarded-proto', 'https');
 
-    const target = new URL(url.pathname + url.search, origin);
+    // The configured origin, with only this request's path and query set on it (m3-3). Resolving the path against the
+    // origin instead would let a path of //other.host/… name another host, and the secret would go there with it.
+    const target = new URL(origin);
+    target.pathname = url.pathname;
+    target.search = url.search;
     let upstream: Response;
     try {
       upstream = await fetch(target, {

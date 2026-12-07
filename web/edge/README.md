@@ -5,7 +5,8 @@ A Cloudflare Worker on `airlock.brownfamilysports.com`. It passes every request 
 The Worker also:
 
 - sets strict headers on every answer: HSTS, a CSP with no inline script or style and `frame-ancestors 'none'`, `nosniff`, `no-referrer`, and a closed permissions policy;
-- limits `/api/*` to 20 requests per 10 seconds per client address (Workers' rate-limit binding), answering 429 `rate-limited`; pages and `/events` are not counted;
+- builds the outbound URL from the configured origin's scheme, host and port plus the request's path and query, never from anything the request says about hosts;
+- limits `/api/*` only, to 20 requests per 10 seconds per client address (`cf-connecting-ip`, which Cloudflare sets), answering 429 `rate-limited`; pages and `/events` are not limited by the edge;
 - answers GET, HEAD and POST only;
 - fails closed: with no secret, no origin or no rate limiter it refuses with `service-down`, and an origin that does not answer is 502 `service-down`.
 
@@ -17,7 +18,7 @@ Approved as call-edge in `docs/plans/airlock/airlock.calls.json`.
 npm ci && npm test
 ```
 
-The test starts the mock gateway, `web/server.ts` with a random secret, and `wrangler dev` in front, all on 127.0.0.1. Nothing reaches Cloudflare. It proves that the origin refuses without the secret, that a forged header changes nothing, that the strict headers go out, that the event stream passes through a record at a time, that `/api/*` is rate limited, and that the edge fails closed with the origin down.
+`test/worker.test.mjs` calls the Worker's handler directly with a spy for the network. It proves every request goes to the configured origin and nowhere else, whatever its path or `Host` says (a path of `//other.host/…` included). It proves a missing or non-http(s) `AIRLOCK_ORIGIN` is refused, and that only `cf-connecting-ip` keys the rate limit. `test/edge.test.mjs` starts the mock gateway, `web/server.ts` with a random secret, and `wrangler dev` in front, all on 127.0.0.1. Nothing reaches Cloudflare. It proves that the origin refuses without the secret, that a forged header changes nothing, that the strict headers go out, that the event stream passes through a record at a time, that `/api/*` is rate limited, and that the edge fails closed with the origin down.
 
 ## Deploy
 
