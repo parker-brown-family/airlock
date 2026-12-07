@@ -95,7 +95,7 @@ Every service writes events to the ledger (`ledger.sock`, `POST /events`). The l
 
 | method and path | does |
 |---|---|
-| `POST /api/session` | a visitor session (cookie), never an account |
+| `POST /api/session` | a visitor session (cookie), never an account. The cookie is an opaque secret, `HttpOnly`, `SameSite=Strict` and `Secure` (only plain-http loopback dev, with `AIRLOCK_COOKIE_INSECURE=1`, drops `Secure`); the server holds its expiry, 24 hours from issue, and an expired cookie opens nothing |
 | `GET /api/rooms` | the nine rooms, their state for this visitor |
 | `POST /api/rooms/:id/run` | runs a room's scripted agent; body carries the visitor's edits (the poison text, which command to swap in) |
 | `POST /api/approvals/:id` | `{ "approve": true \| false }` for a pending approval of this visitor's |

@@ -3,6 +3,9 @@
  *   finding 2  — a caller on the agent socket must not claim, act in, or finish another visitor's job
  *   finding 10 — the queue is bounded across all visitors, and a queue update reaches only its visitor
  *   finding 11 — two run requests from one visitor at once start one run
+ * and the public-facing review (docs/reviews/2026-12-07-sol-m3-public.md), m3-1, m3-2 and m3-4:
+ *   the cookie is Secure, Strict and expires on the server; a queued run hears its own place; an
+ *   approval answer is exactly {"approve": boolean}; open event streams and the resume line are capped
  * A plain stack without the agents service, so the tests play the agent side themselves.
  */
 import { afterEach, test } from 'node:test'
@@ -217,4 +220,79 @@ test('s2: every change to the visitor\'s plug leaves a service event for that vi
   const plug = v.events.filter((e) => e.kind === 'service').map((e) => [(e.data as any).state, (e.data as any).scope])
   assert.deepEqual(plug, [['down', 'visitor'], ['up', 'visitor']], 'the new room put trust back, and said so')
   assert.ok(!other.events.some((e) => e.kind === 'service'), 'nobody else hears it')
+})
+
+// ───────────────────────────── the public-facing review (m3) ─────────────────────────────
+
+/** A raw request on the visitor socket: any body bytes, the status and the parsed body. */
+function raw(method: string, path: string, cookie: string, body: string | null): Promise<{ status: number; body: any }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: join(stack!.run, 'visitor.sock'), method, path, headers: { cookie, ...(body === null ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }) } }, (res) => {
+      let t = ''
+      res.setEncoding('utf8')
+      res.on('data', (c) => { t += c })
+      res.on('end', () => { let b: any = t; try { b = JSON.parse(t) } catch { /* not JSON */ } resolve({ status: res.statusCode ?? 0, body: b }) })
+    })
+    req.on('error', reject)
+    if (body !== null) req.write(body)
+    req.end()
+  })
+}
+/** Open /events and answer its status; the stream stays open until close() (or the server ends it). */
+function openEvents(cookie: string, headers: Record<string, string> = {}, path = '/events'): Promise<{ status: number; ended: Promise<void>; text: () => string; close(): void }> {
+  return new Promise((resolve, reject) => {
+    let t = ''
+    let end!: () => void
+    const ended = new Promise<void>((r) => { end = r })
+    const req = http.request({ socketPath: join(stack!.run, 'visitor.sock'), method: 'GET', path, headers: { cookie, accept: 'text/event-stream', ...headers } }, (res) => {
+      res.setEncoding('utf8')
+      res.on('data', (c) => { t += c })
+      res.on('end', end); res.on('error', end); res.on('close', end)
+      resolve({ status: res.statusCode ?? 0, ended, text: () => t, close: () => req.destroy() })
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+const setCookieOf = (r: { headers?: any }) => ([] as string[]).concat(r.headers?.['set-cookie'] ?? []).join('; ')
+
+test('m3-1: the cookie is Secure, HttpOnly and SameSite=Strict; only plain-http loopback dev, named by its switch, drops Secure', async () => {
+  await fresh()
+  const r = await call('gateway', 'POST', '/api/session', {}, { socket: join(stack!.run, 'visitor.sock') })
+  const set = setCookieOf(r)
+  for (const attr of ['Secure', 'HttpOnly', 'SameSite=Strict', 'Path=/']) assert.ok(set.split('; ').includes(attr), `${attr} in ${set}`)
+  await stack!.stop(); stack = null; rmSync(base, { recursive: true, force: true })
+  await fresh({ AIRLOCK_COOKIE_INSECURE: '1' })
+  const dev = setCookieOf(await call('gateway', 'POST', '/api/session', {}, { socket: join(stack!.run, 'visitor.sock') }))
+  assert.ok(!dev.split('; ').includes('Secure'), dev)
+  assert.ok(dev.split('; ').includes('SameSite=Strict'), dev)
+})
+
+test('m3-1: a cookie past its expiry opens nothing, whatever the browser still sends; a new session is a new visitor', async () => {
+  await fresh({ AIRLOCK_VISITOR_TTL_S: '2' })
+  const v = await visitor()
+  const before = await v.api('POST', '/api/session', {})
+  assert.equal(before.status, 200)
+  const max = /Max-Age=(\d+)/.exec(setCookieOf(before))?.[1]
+  assert.ok(max !== undefined && Number(max) <= 2, `Max-Age says what the server holds: ${max}`)
+  await new Promise((r) => setTimeout(r, 3100))
+  assert.equal((await v.api('POST', '/api/rooms/r1/run', { edits: {} })).status, 401, 'expired: no run')
+  assert.equal((await openEvents(v.cookie)).status, 401, 'expired: no events')
+  assert.equal((await v.api('POST', '/api/rooms/r9/plug', { trust: 'down' })).status, 401, 'expired: no plug')
+  const again = await v.api('POST', '/api/session', {})
+  assert.notEqual(again.body.visitor, before.body.visitor, 'the old cookie brings back a new visitor, not the old one')
+  assert.notEqual(setCookieOf(again).match(/airlock_visitor=([^;]+)/)?.[1], v.cookie.split('=')[1], 'a new secret')
+})
+
+test('m3-1: runs queued together each hear their own place, in the answer and in their own event', async () => {
+  await fresh()
+  for (let i = 0; i < 4; i++) assert.equal((await (await visitor()).api('POST', '/api/rooms/r1/run', { edits: {} })).status, 200)
+  const waiting = await Promise.all(Array.from({ length: 3 }, visitor))
+  const answers = await Promise.all(waiting.map((v) => v.api('POST', '/api/rooms/r1/run', { edits: {} })))
+  assert.deepEqual(answers.map((a) => a.status), [202, 202, 202])
+  assert.deepEqual(answers.map((a) => a.body.position).sort(), [1, 2, 3], `positions: ${answers.map((a) => a.body.position)}`)
+  for (const [i, v] of waiting.entries()) {
+    const ev = await v.waitFor(answers[i].body.sessions, (e) => e.kind === 'room' && (e.data as any).state === 'queued')
+    assert.equal((ev.data as any).position, answers[i].body.position, 'the event and the answer agree')
+  }
 })

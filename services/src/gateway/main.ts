@@ -29,10 +29,14 @@ import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/ty
 export const MAX_RUNS = 4
 /** Runs waiting for a slot, across all visitors. Past this a run request is refused, not queued. */
 export const MAX_QUEUE = Number(process.env.AIRLOCK_MAX_QUEUE ?? 8)
+/** How long a visitor's cookie opens anything, counted on the server from when it was issued (m3-1). */
+const VISITOR_TTL_S = Number(process.env.AIRLOCK_VISITOR_TTL_S ?? 86400)
+/** Plain-http loopback dev only: the browser would drop a Secure cookie there. Everywhere else it is Secure. */
+const COOKIE_INSECURE = process.env.AIRLOCK_COOKIE_INSECURE === '1'
 const APPROVAL_WAIT_MS = Number(process.env.AIRLOCK_APPROVAL_WAIT_MS ?? 120000)
 const RUN_TIMEOUT_MS = Number(process.env.AIRLOCK_RUN_TIMEOUT_MS ?? 180000)
 
-interface Visitor { id: string; secret: string; session: string; sessions: Set<string>; cut: Set<string>; run: Run | null; last: Record<string, 'finished' | 'failed'> }
+interface Visitor { id: string; secret: string; session: string; sessions: Set<string>; cut: Set<string>; run: Run | null; last: Record<string, 'finished' | 'failed'>; /** epoch ms; past it the cookie opens nothing */ exp: number }
 interface Run {
   id: string; visitor: Visitor; room: RoomDef; edits: Record<string, string>
   sessions: string[]; agents: string[]
@@ -380,20 +384,27 @@ const COOKIE = 'airlock_visitor'
 const bySecret = new Map<string, Visitor>()
 function visitorOf(c: Context): Visitor | null {
   const m = new RegExp(`(?:^|;\\s*)${COOKIE}=(vs_[0-9a-f]{64})`).exec(c.req.header('cookie') ?? '')
-  return (m && bySecret.get(m[1])) || null
+  const v = (m && bySecret.get(m[1])) || null
+  if (!v) return null
+  // expiry is the server's, not the browser's: a cookie kept past its Max-Age opens nothing (m3-1)
+  if (Date.now() >= v.exp) { bySecret.delete(v.secret); if (!v.run) visitors.delete(v.id); return null }
+  return v
 }
+/** Secure (except plain-http loopback dev), HttpOnly, Strict, and a Max-Age that is what the server still holds. */
+const visitorCookie = (v: Visitor) =>
+  `${COOKIE}=${v.secret}; Path=/; HttpOnly;${COOKIE_INSECURE ? '' : ' Secure;'} SameSite=Strict; Max-Age=${Math.max(0, Math.floor((v.exp - Date.now()) / 1000))}`
 
 const web = new Hono()
 
 web.post('/api/session', (c) => {
   let v = visitorOf(c)
   if (!v) {
-    v = { id: hexId('v_', 16), secret: 'vs_' + randomBytes(32).toString('hex'), session: hexId('se_', 8), sessions: new Set(), cut: new Set(), run: null, last: {} }
+    v = { id: hexId('v_', 16), secret: 'vs_' + randomBytes(32).toString('hex'), session: hexId('se_', 8), sessions: new Set(), cut: new Set(), run: null, last: {}, exp: Date.now() + VISITOR_TTL_S * 1000 }
     v.sessions.add(v.session)
     visitors.set(v.id, v)
     bySecret.set(v.secret, v)
   }
-  c.header('set-cookie', `${COOKIE}=${v.secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`)
+  c.header('set-cookie', visitorCookie(v))
   return c.json({ visitor: v.id, session: v.session })
 })
 
@@ -424,8 +435,10 @@ web.post('/api/rooms/:id/run', async (c) => {
   v.run = r
   if (active >= MAX_RUNS) {
     queue.push(r)
-    await roomEvent(r, 'queued', 'the box is at its limit; waiting for a free slot', null, queue.length)
-    return c.json({ run: r.id, room: r.room.id, sessions, state: 'queued', code: 'rate-limited', position: queue.length }, 202)
+    // read with the push, before anything awaits: other requests move the line meanwhile (m3-1)
+    const position = queue.length
+    await roomEvent(r, 'queued', 'the box is at its limit; waiting for a free slot', null, position)
+    return c.json({ run: r.id, room: r.room.id, sessions, state: 'queued', code: 'rate-limited', position }, 202)
   }
   await startRun(r)
   return c.json({ run: r.id, room: r.room.id, sessions, agents: r.agents, state: r.state })
