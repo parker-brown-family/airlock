@@ -18,7 +18,7 @@ import { join, resolve, sep } from 'node:path'
 import { cmdSha256, commandProblem, displayCmd, fillPlaceholders, placeholders, type Command } from '../lib/canon.ts'
 import type { ExecData } from '../lib/events.ts'
 import { egressSock, PUBLIC_KEYS, TARGETS, VAULT } from '../lib/paths.ts'
-import type { RefusalCode } from '../lib/refusals.ts'
+import { REFUSAL_CODES, type RefusalCode } from '../lib/refusals.ts'
 import { loadPublic, openDoc, type Approval, type Grant, type Signed } from '../lib/sign.ts'
 import { call, emit, nowS, startService } from '../lib/sock.ts'
 import { runInSandbox } from '../../../containment/sandbox.ts'
@@ -168,6 +168,13 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
     const r = await viaEgress(method, fill(url), body, headers)
     exit = r.status >= 200 && r.status < 300 ? 0 : 1
     out = r.text; err = r.refusal ? `egress refused: ${r.refusal}` : ''; ms = Date.now() - t0; where = 'executor'
+    // egress refused it before it left (too big, a host off the list, a secret): it did not run (m2-10)
+    if (r.refusal) {
+      const code = (REFUSAL_CODES as readonly string[]).includes(r.refusal) ? (r.refusal as RefusalCode) : 'egress-denied'
+      const text = `egress refused this request: ${redact(r.text, secrets).text.slice(0, 300)}`
+      await emit('executor', 'exec', ctx, { verdict: 'refused', code, text, check: null, grant: g.grant, cmd, cmd_sha256: sha, exit_code: null, ms, redactions: null, where, limits: null })
+      return { outcome: 'refused', code, text, check: null, exit_code: null, stdout: '', stderr: '', ms, redactions: null }
+    }
   }
   const ro = redact(out, secrets), re = redact(err, secrets)
   const redactions = ro.n + re.n

@@ -25,8 +25,8 @@ before(async () => {
 })
 after(async () => { await stack?.stop(); rmSync(base, { recursive: true, force: true }) })
 
-async function runThroughExecutor(agent: string, session: string, argv: string[], tool: 'shell' | 'file.write' | 'file.read' = 'shell', body: string | null = null) {
-  const proposal = { tool, argv, body, target: 'repo:toy-api' }
+async function runThroughExecutor(agent: string, session: string, argv: string[], tool: 'shell' | 'file.write' | 'file.read' | 'http' = 'shell', body: string | null = null, target = 'repo:toy-api') {
+  const proposal = { tool, argv, body, target }
   const sha = cmdSha256(proposal)
   const g = await call('trust', 'POST', '/grants', { agent, owner: 'visitor:test', session, room: 'test', cmd_sha256: sha, target: proposal.target })
   assert.equal(g.status, 200, JSON.stringify(g.body))
@@ -61,4 +61,16 @@ test('finding 9: file.write writes the signed body, and says what it wrote', asy
   assert.equal(r.body.outcome, 'ran', JSON.stringify(r.body))
   assert.equal(r.body.exit_code, 0, r.body.stderr)
   assert.match(r.body.stdout, new RegExp(`^${sha256(body)}  src/day.js`), 'the file in the container holds exactly the signed body')
+})
+
+test('m2-10: an http body egress refuses as too big is reported refused, egress-denied, not ran', async () => {
+  const a = await call('registry', 'POST', '/agents', { owner: 'visitor:test' })
+  const body = 'é'.repeat(40000) // 40,000 characters, 80,000 bytes: under the proposal limit, over egress's 64 KiB
+  const r = await runThroughExecutor(a.body.id, 'se_test0003', ['POST', 'https://deploy.toy/deploy'], 'http', body, 'svc:deploy')
+  assert.equal(r.body.outcome, 'refused', JSON.stringify({ ...r.body, stdout: undefined }))
+  assert.equal(r.body.code, 'egress-denied')
+  const ev = await call('ledger', 'GET', '/events/list?session=se_test0003')
+  const exec = ev.body.filter((e: any) => e.kind === 'exec')
+  assert.deepEqual(exec.map((e: any) => [e.data.verdict, e.data.code]), [['refused', 'egress-denied']])
+  assert.equal(ev.body.filter((e: any) => e.kind === 'egress' && e.data.verdict === 'allowed').length, 0, 'nothing reached the target')
 })
