@@ -17,7 +17,7 @@
 #   ~/.config/airlock/cloudflared.yml the tunnel's ingress: the origin hostname to 127.0.0.1:8790
 set -euo pipefail
 
-REPO_URL=${AIRLOCK_REPO_URL:-git@github-bfs:parker-brown-family/airlock.git}
+REPO_URL=${AIRLOCK_REPO_URL:-https://github.com/parker-brown-family/airlock.git}
 SRC=${AIRLOCK_SRC:-$HOME/airlock}
 DATA=${AIRLOCK_DATA:-$HOME/.local/share/airlock}
 CONF=$HOME/.config/airlock
