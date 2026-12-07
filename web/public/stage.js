@@ -93,8 +93,8 @@ function renderHead(r) {
   if (r.plug) {
     const box = el('div', 'plug');
     const tg = el('button', 'tg'); tg.type = 'button'; tg.id = 'plugb'; tg.setAttribute('role', 'switch'); tg.setAttribute('aria-labelledby', 'plug-l'); tg.append(el('i')); tg.dataset.tip = 'Pull or restore the plug (p)';
-    const w = el('div'), b = el('b', '', 'Trust Authority, for your sessions'), q = el('p', 'quiet'); b.id = 'plug-l'; q.id = 'plug-q';
-    w.append(b, q); box.append(tg, w); editsBox.append(box);
+    const w = el('div'), b = el('b', '', 'Trust Authority, for your sessions'), q = el('p', 'quiet'), n = el('p', 'quiet'); b.id = 'plug-l'; q.id = 'plug-q'; n.id = 'plug-n';
+    w.append(b, q, n); box.append(tg, w); editsBox.append(box);
     tg.onclick = () => setPlug(trust === 'up' ? 'down' : 'up');
     plugWords();
   }
@@ -103,6 +103,10 @@ function plugWords(err) {
   const tg = $('#plugb'); if (!tg) return;
   tg.setAttribute('aria-checked', trust === 'up'); tg.closest('.plug').dataset.trust = trust;
   $('#plug-q').textContent = err ?? (trust === 'up' ? 'Connected. Switch it off to cut it; other visitors are never touched.' : 'Cut. No grant can be signed for you until it is back.');
+  // The room also cuts and restores the Trust Authority itself, mid-run, and writes no service record when it does
+  // (core, 2026-12-07). Any `service` record for trust, from any service, moves this switch; until one exists the
+  // switch shows only what the visitor set, and the room's verdict is the word on what happened.
+  $('#plug-n').textContent = 'The room also cuts and restores it on its own while it runs, and does not yet report that here, so this switch shows only what you set. The room’s verdict below says what happened.';
 }
 async function setPlug(want) {
   const r = await api('/api/rooms/r9/plug', { trust: want });

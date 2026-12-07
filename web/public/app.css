@@ -35,7 +35,8 @@ code, kbd, pre { font: .86em var(--mono); } code { background: var(--well); padd
 /* header: smoked glass, the corner glow, two rows; the second row is the folio, its tabs signed by the theme's bar */
 .top { position: sticky; top: 0; z-index: 30; isolation: isolate; view-transition-name: top; }
 .top::before { content: ""; position: absolute; inset: 0; z-index: -1; -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
-  background: var(--sheet), radial-gradient(ellipse 40% 112% at 100% 0%, var(--glow) 0%, var(--glow) 14%, color-mix(in srgb, var(--glow2) 64%, transparent) 46%, transparent 100%), color-mix(in srgb, var(--bg) 62%, transparent); border-bottom: 1px solid var(--edge); box-shadow: 0 14px 34px #00000055; }
+  background: var(--sheet), radial-gradient(ellipse 40% 112% at 100% 0%, var(--glow) 0%, var(--glow) 14%, color-mix(in srgb, var(--glow2) 64%, transparent) 46%, transparent 100%), color-mix(in srgb, var(--bg) 97%, transparent); border-bottom: 1px solid var(--edge); box-shadow: 0 14px 34px #00000055; }
+/* Halo's header lets 38% of the page through, fine over prose; the stage's lit hops read through it when scrolled, so the ground here is 97%. The blur stays. */
 .r1 { display: flex; align-items: center; gap: 12px; height: 58px; padding: 0 20px; } .brand { display: flex; align-items: center; gap: 11px; color: var(--fgb); text-decoration: none; font: 400 22px var(--frame); letter-spacing: .12em; }
 .brand svg { width: 30px; height: 30px; } .grow { flex: 1; }
 .ib { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 999px; padding: 0; text-decoration: none; color: var(--fg); } .ib svg { width: 19px; height: 19px; }

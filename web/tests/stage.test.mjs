@@ -169,6 +169,43 @@ test('a room that finishes before the run request returns still shows, whole', {
   } finally { rmSync(fast, { recursive: true, force: true }); }
 });
 
+/** How much of the page shows through the sticky header: the header's pixels with the page shown, against the same
+ *  pixels with the page hidden. A sticky header always sits over scrolled text, so geometry cannot tell; pixels can. */
+async function readThrough(p) {
+  // the pointer stays where Run was clicked and may now hover a box; its tooltip is not the page reading through
+  const clip = await p.evaluate(() => { const t = document.getElementById('tip'); if (t) t.style.display = 'none'; const r = document.querySelector('.top').getBoundingClientRect(); return { x: 0, y: 0, width: Math.floor(r.width), height: Math.floor(r.height) - 2 }; });
+  const shown = (await p.screenshot({ clip })).toString('base64');
+  await p.evaluate(() => { document.querySelector('main').style.visibility = 'hidden'; });
+  const hidden = (await p.screenshot({ clip })).toString('base64');
+  await p.evaluate(() => { document.querySelector('main').style.visibility = ''; });
+  if (process.env.READ_THROUGH_DIR) { const { writeFileSync } = await import('node:fs'); writeFileSync(`${process.env.READ_THROUGH_DIR}/${clip.width}-shown.png`, Buffer.from(shown, 'base64')); writeFileSync(`${process.env.READ_THROUGH_DIR}/${clip.width}-hidden.png`, Buffer.from(hidden, 'base64')); }
+  return p.evaluate(async ([a, b]) => {
+    const load = (s) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.src = 'data:image/png;base64,' + s; });
+    const [A, B] = await Promise.all([load(a), load(b)]);
+    const c = document.createElement('canvas'); c.width = A.width; c.height = A.height; const g = c.getContext('2d');
+    g.drawImage(A, 0, 0); const x = g.getImageData(0, 0, c.width, c.height).data;
+    g.drawImage(B, 0, 0); const y = g.getImageData(0, 0, c.width, c.height).data;
+    let max = 0; for (let i = 0; i < x.length; i += 4) max = Math.max(max, Math.abs(x[i] - y[i]), Math.abs(x[i + 1] - y[i + 1]), Math.abs(x[i + 2] - y[i + 2]));
+    return max;
+  }, [shown, hidden]);
+}
+
+test('nothing reads through the header when the stage is scrolled under it', { timeout: 90000 }, async () => {
+  // measured 2026-12-07: Halo's 62% ground let the lit hops through by up to 48 of 255 levels; at 97% the most is under 8
+  for (const width of [1280, 390]) for (const mode of ['dark', 'light']) {
+    const p = await stage(width, mode);
+    await p.goto(base + '/stage/#r3'); await p.waitForSelector('#runb:not([disabled])');
+    // measure on a finished room: records still landing above the path move the scroll under the screenshot
+    await p.click('#runb'); await until(async () => (await railState(p, 'r3')) === 'passed', 30000, 'room 3');
+    await p.evaluate(() => { const h = document.querySelector('.top').getBoundingClientRect().height, r = document.querySelector('#hops').getBoundingClientRect(); scrollTo(0, scrollY + r.top + r.height * 0.35 - h * 0.5); });
+    await p.waitForTimeout(250);
+    assert.ok(await p.evaluate(() => document.querySelector('#hops').getBoundingClientRect().top < document.querySelector('.top').getBoundingClientRect().bottom), 'the path is under the header');
+    const most = await readThrough(p);
+    assert.ok(most <= 12, `${width} px ${mode}: the page changes the header's pixels by up to ${most} of 255 levels`);
+    await p.context().close();
+  }
+});
+
 test('public/ is built from pages/ (run node pages/build.mjs after editing a body)', () => {
   for (const p of PAGES) {
     const body = readFileSync(join(WEB, 'pages', `${p.file}.body.html`), 'utf8').trim();
