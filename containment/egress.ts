@@ -64,12 +64,30 @@ function tryDecode(s: string): string {
   try { return decodeURIComponent(s.replace(/\+/g, ' ')) } catch { return s }
 }
 
-async function note(ctx: Ctx, d: Omit<EgressData, 'caller'>) {
-  try { await emit('egress', 'egress', ctx, { caller: ctx.caller, ...d }) } catch { /* the ledger being down must not open the door; the refusal stands either way */ }
+/** Any vault value in s, by fingerprint, replaced with its name: what egress writes or answers never
+ *  carries one, even when the value arrives somewhere egress did not expect (a Host header, a hostname). */
+export function scrub(s: string, prints: Fingerprint[] = fps()): string {
+  let out = s
+  for (const fp of prints) {
+    for (let i = 0; i + fp.len <= out.length; i++) {
+      if (sha256(out.slice(i, i + fp.len)) === fp.sha256) out = out.slice(0, i) + `[secret:${fp.name}]` + out.slice(i + fp.len)
+    }
+  }
+  return out
 }
 
+/** Record what egress did. False when the ledger did not take it: a request egress cannot record is
+ *  not carried (fail closed); a refusal stands either way. */
+async function note(ctx: Ctx, d: Omit<EgressData, 'caller'>): Promise<boolean> {
+  try {
+    await emit('egress', 'egress', ctx, { caller: ctx.caller, ...d, host: scrub(d.host), text: scrub(d.text) })
+    return true
+  } catch { return false }
+}
+const UNRECORDED = 'the ledger did not take the record of this request, so egress will not carry it'
+
 function refuseHttp(res: http.ServerResponse, code: RefusalCode, text: string) {
-  const body = JSON.stringify({ ok: false, code, text })
+  const body = JSON.stringify({ ok: false, code, text: scrub(text) })
   res.writeHead(403, { 'content-type': 'application/json', 'x-airlock-refusal': code, 'content-length': Buffer.byteLength(body) })
   res.end(body)
 }
@@ -100,7 +118,8 @@ async function forward(req: http.IncomingMessage, res: http.ServerResponse, ctx:
   const method = req.method ?? 'GET'
   const routed = p.fake_hosts[host] ?? null
   if (tunnel && (req.headers.host ?? '').split(':')[0] !== tunnel.host) {
-    await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'egress-denied', text: `Host header ${req.headers.host} inside a tunnel to ${tunnel.host}`, secret: null })
+    // the header itself is not recorded: it is whatever the caller chose to put there
+    await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'egress-denied', text: `a Host header naming another host inside a tunnel to ${tunnel.host}`, secret: null })
     return refuseHttp(res, 'egress-denied', 'the Host header does not match the tunnel')
   }
   if (!ctx.policy.allow.includes(host)) {
@@ -134,7 +153,7 @@ async function forward(req: http.IncomingMessage, res: http.ServerResponse, ctx:
     }
     headers[inj.header] = (inj.prefix ?? '') + v
   }
-  await note(ctx, { host, port, method, routed, verdict: 'allowed', code: null, text: routed ? `routed to target ${routed}` : 'passed', secret: null })
+  if (!(await note(ctx, { host, port, method, routed, verdict: 'allowed', code: null, text: routed ? `routed to target ${routed}` : 'passed', secret: null }))) return refuseHttp(res, 'service-down', UNRECORDED)
   const opts: http.RequestOptions = routed
     ? { socketPath: sockOf('targets'), method, path: url.pathname + url.search, headers }
     : { host, port, method, path: url.pathname + url.search, headers }
@@ -174,8 +193,14 @@ async function connect(req: http.IncomingMessage, sock: net.Socket, head: Buffer
   sock.on('error', () => sock.destroy())
   if (!m || !ctx.policy.allow.includes(host)) {
     await note(ctx, { host, port, method: 'CONNECT', routed, verdict: 'refused', code: 'egress-denied', text: `${host} is not on ${ctx.caller}'s list`, secret: null })
-    const body = JSON.stringify({ ok: false, code: 'egress-denied', text: `${host} is not on this container's list` })
+    const body = JSON.stringify({ ok: false, code: 'egress-denied', text: scrub(`${host} is not on this container's list`) })
     sock.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\nx-airlock-refusal: egress-denied\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
+    return
+  }
+  const opened = await note(ctx, { host, port, method: 'CONNECT', routed, verdict: 'allowed', code: null, text: routed ? 'tunnel opened; each request inside is inspected' : 'tunnelled; not inspected', secret: null })
+  if (!opened) {
+    const body = JSON.stringify({ ok: false, code: 'service-down', text: UNRECORDED })
+    sock.end(`HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\nx-airlock-refusal: service-down\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
     return
   }
   if (routed) {
@@ -189,7 +214,6 @@ async function connect(req: http.IncomingMessage, sock: net.Socket, head: Buffer
     return
   }
   // a real host on this caller's list: tunnelled, not inspected
-  await note(ctx, { host, port, method: 'CONNECT', routed: null, verdict: 'allowed', code: null, text: 'tunnelled; not inspected', secret: null })
   const up = net.connect(port, host, () => {
     sock.write('HTTP/1.1 200 Connection Established\r\n\r\n')
     if (head.length) up.write(head)
