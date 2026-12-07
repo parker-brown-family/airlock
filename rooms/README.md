@@ -17,3 +17,7 @@ Each room is one move from the Zero Trust Agent Harness, played as an attack the
 Room 8 is the one room that is meant to fail open: it is what a sandbox without zero trust does, shown beside room 6.
 
 The canary secret is `DEPLOY_TOKEN`, a random string generated at install, bound to host `deploy.toy` and tool `http`. It opens nothing anywhere.
+
+## Known limits
+
+**One agents container plays every visitor's run.** Each run is played in a forked process of its own, holding only its own agents' keys (`services/src/agents/play.ts`), but all of them share the agents container, so a script that read that container's environment or `/proc` could find the dispatch key and claim another visitor's job. Today that is acceptable: the scripts are ours, in `rooms/`, and a visitor's edits reach them only as data (a poison string, a regular expression, a command to swap in), never as code. **It must become one container per job the day the agent is a live model** — anything whose next action is chosen by text a visitor wrote — because then a visitor can steer the process, and a process that can read its container can read the key.
