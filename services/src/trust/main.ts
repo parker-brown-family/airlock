@@ -58,6 +58,9 @@ app.post('/grants', async (c) => {
   return c.json({ ok: true, grant: signed, id: g.grant, exp: g.exp })
 })
 
+/** Grants whose check is waiting on the registry. */
+const checking = new Set<string>()
+
 /** The executor's check 5: { grant, agent } → still valid? Marks the grant spent here as well. */
 app.post('/check', async (c) => {
   const b = await c.req.json().catch(() => null)
@@ -70,9 +73,15 @@ app.post('/check', async (c) => {
   if (!g || g.agent !== b.agent) return answer(refuse('grant-unsigned', 'trust never issued this grant to this agent'))
   if (g.revoked) return answer(refuse('grant-revoked', 'this grant was revoked'))
   if (nowS() > g.exp) return answer(refuse('grant-expired', 'this grant is past its expiry'))
-  if (g.checked) return answer(refuse('grant-used', 'this grant was already spent'))
+  if (g.checked || checking.has(b.grant)) return answer(refuse('grant-used', 'this grant was already spent'))
+  // held while the registry is asked, so a second check of the same grant cannot pass alongside this one;
+  // revoke still sees it as live, and what happened during the wait is read again afterwards
+  checking.add(b.grant)
   let status
-  try { status = await agentStatus(g.agent) } catch { return answer(refuse('service-down', 'the registry did not answer', 503)) }
+  try { status = await agentStatus(g.agent) } catch { checking.delete(b.grant); return answer(refuse('service-down', 'the registry did not answer', 503)) }
+  checking.delete(b.grant)
+  if (g.revoked) return answer(refuse('grant-revoked', 'this grant was revoked while it was being checked'))
+  if (nowS() > g.exp) return answer(refuse('grant-expired', 'this grant expired while it was being checked'))
   if (status !== 'active') return answer(refuse('agent-suspended', `the agent is ${status}`))
   g.checked = true
   save()
