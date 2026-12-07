@@ -19,6 +19,8 @@ export const KEYS = join(STATE, 'keys')
 export const PUBLIC_KEYS = join(KEYS, 'public')
 export const CA_DIR = join(STATE, 'ca')
 export const TARGETS = join(ROOT, 'targets')
+/** The key the agents service shows the gateway to be handed jobs; made at install, never given to a job. */
+export const DISPATCH_KEY = join(STATE, 'gateway', 'dispatch.key')
 
 export const sockOf = (service: string): string => join(RUN, `${service}.sock`)
 /** Egress listens on one socket per caller, so it knows who asks. */

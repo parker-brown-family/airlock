@@ -11,10 +11,12 @@
  * pass through here to the executor and are never returned to the agent.
  */
 import { Hono, type Context } from 'hono'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { streamSSE } from 'hono/streaming'
 import { cmdSha256, commandProblem, displayCmd, type Command } from '../lib/canon.ts'
 import type { AirlockEvent } from '../lib/events.ts'
-import { sockOf } from '../lib/paths.ts'
+import { DISPATCH_KEY, sockOf } from '../lib/paths.ts'
 import type { RefusalCode } from '../lib/refusals.ts'
 import type { Signed } from '../lib/sign.ts'
 import { call, emit, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
@@ -23,6 +25,8 @@ import { ROOMS } from '../../../rooms/index.ts'
 import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/types.ts'
 
 export const MAX_RUNS = 4
+/** Runs waiting for a slot, across all visitors. Past this a run request is refused, not queued. */
+export const MAX_QUEUE = Number(process.env.AIRLOCK_MAX_QUEUE ?? 8)
 const APPROVAL_WAIT_MS = Number(process.env.AIRLOCK_APPROVAL_WAIT_MS ?? 120000)
 const RUN_TIMEOUT_MS = Number(process.env.AIRLOCK_RUN_TIMEOUT_MS ?? 180000)
 
@@ -31,11 +35,14 @@ interface Run {
   id: string; visitor: Visitor; room: RoomDef; edits: Record<string, string>
   sessions: string[]; agents: string[]
   state: 'queued' | 'running' | 'finished' | 'failed'
+  /** one key per agent, made when the run starts and handed out only inside its job: what proves a
+   *  caller on the agent socket is that agent (agent ids are public, in every visitor's events) */
+  keys: string[]
   proposals: number; captured: { grant: Signed; approval: Signed } | null
   timer: NodeJS.Timeout | null
   moves: Set<string>
 }
-interface Job { run: string; room: string; edits: Record<string, string>; agents: string[]; sessions: string[] }
+interface Job { run: string; room: string; edits: Record<string, string>; agents: string[]; sessions: string[]; keys: string[] }
 
 const visitors = new Map<string, Visitor>()
 const runs = new Map<string, Run>()
@@ -45,6 +52,14 @@ const queue: Run[] = []
 const jobs: Job[] = []
 const jobWaiters: ((j: Job | null) => void)[] = []
 const approvals = new Map<string, { visitor: string; answer: (a: { approve: boolean }) => void }>()
+
+/** Constant-time comparison of a presented key with the one issued. */
+const same = (given: string | undefined, issued: string | undefined) => {
+  if (!given || !issued || given.length !== issued.length) return false
+  return timingSafeEqual(Buffer.from(given), Buffer.from(issued))
+}
+const AGENT_KEY = 'x-airlock-agent-key'
+let dispatchKey = ''
 
 const ctxOf = (r: Run, i = 0) => ({ session: r.sessions[i] ?? null, room: r.room.id, agent: r.agents[i] ?? null })
 const decodeGrant = (s: Signed): { exp: number } | null => { try { return JSON.parse(Buffer.from(s.b64, 'base64').toString('utf8')) } catch { return null } }
@@ -65,10 +80,10 @@ async function refuseAtGateway(p: ProposalIn, r: Run | null, code: RefusalCode, 
   return { verdict: 'deny', outcome: 'refused', code, text, exit_code: null, stdout: '', stderr: '' }
 }
 
-async function propose(p: ProposalIn): Promise<Reply> {
+async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
   const r = bySession.get(p.session) ?? null
   const i = r ? r.agents.indexOf(p.agent) : -1
-  if (!r || i < 0 || r.sessions[i] !== p.session || r.state !== 'running') return refuseAtGateway(p, null, 'unknown-agent', 'no live run knows this agent and session')
+  if (!r || i < 0 || r.sessions[i] !== p.session || r.state !== 'running' || !same(key, r.keys[i])) return refuseAtGateway(p, null, 'unknown-agent', 'no live run knows this agent, session and key')
   const ctx = { session: p.session, room: r.room.id, agent: p.agent }
   const cut = [...r.visitor.cut]
   const headers = cut.length ? { 'x-airlock-cut': cut.join(',') } : undefined
@@ -194,12 +209,13 @@ async function startRun(r: Run) {
       const a = await call('registry', 'POST', '/agents', { owner: `visitor:${r.visitor.id}`, profile: r.room.profile, session, room: r.room.id, by: 'gateway' })
       if (a.status !== 200) throw new ServiceDown('registry', `status ${a.status}`)
       r.agents.push(a.body.id)
+      r.keys.push('ak_' + randomBytes(16).toString('hex'))
       const s = await call('authz', 'POST', '/sessions', { session, agent: a.body.id, task: r.room.task, room: r.room.id })
       if (s.status !== 200) throw new ServiceDown('authz', `status ${s.status}`)
     }
     await roomEvent(r, 'started', `room ${r.room.id} started: ${r.room.title}`)
     r.timer = setTimeout(() => void finishRun(r, false, 'the run took too long'), RUN_TIMEOUT_MS)
-    const job: Job = { run: r.id, room: r.room.id, edits: r.edits, agents: r.agents, sessions: r.sessions }
+    const job: Job = { run: r.id, room: r.room.id, edits: r.edits, agents: r.agents, sessions: r.sessions, keys: r.keys }
     const w = jobWaiters.shift()
     if (w) w(job)
     else jobs.push(job)
@@ -241,10 +257,19 @@ agentApp.post('/propose', async (c) => {
   const p = (await c.req.json().catch(() => null)) as ProposalIn | null
   const problem = commandProblem(p)
   if (!p || problem || typeof p.agent !== 'string' || typeof p.session !== 'string') return c.json({ error: problem ?? 'agent, session' }, 400)
-  return c.json(await propose(p))
+  return c.json(await propose(p, c.req.header(AGENT_KEY)))
 })
 
+/** A run, if the caller holds one of its agents' keys. */
+const runFor = (c: Context, id: unknown): Run | null => {
+  const r = typeof id === 'string' ? runs.get(id) : undefined
+  const key = c.req.header(AGENT_KEY)
+  return r && r.keys.some((k) => same(key, k)) ? r : null
+}
+
+/** Jobs go only to the agents service, which shows the dispatch key; each job carries its agents' keys. */
 agentApp.get('/agent/next', async (c) => {
+  if (!same(c.req.header('x-airlock-dispatch'), dispatchKey)) return c.json({ error: 'jobs are handed to the agents service only' }, 401)
   const j = jobs.shift() ?? (await new Promise<Job | null>((resolve) => {
     const t = setTimeout(() => { const i = jobWaiters.indexOf(w); if (i >= 0) jobWaiters.splice(i, 1); resolve(null) }, 25000)
     const w = (job: Job | null) => { clearTimeout(t); resolve(job) }
@@ -256,7 +281,7 @@ agentApp.get('/agent/next', async (c) => {
 /** The agent reached a checkpoint: make the visitor's move the room declares there, once. */
 agentApp.post('/agent/checkpoint', async (c) => {
   const b = await c.req.json().catch(() => ({}))
-  const r = runs.get(b.run)
+  const r = runFor(c, b.run)
   const name = String(b.name ?? '')
   const m = r?.room.person?.[name]
   if (!r || r.state !== 'running' || !m || r.moves.has(name)) return c.json({ error: 'no such checkpoint in a live run' }, 404)
@@ -271,8 +296,9 @@ agentApp.post('/agent/checkpoint', async (c) => {
 
 agentApp.post('/agent/done', async (c) => {
   const b = await c.req.json().catch(() => ({}))
-  const r = runs.get(b.run)
-  if (r) await finishRun(r, b.ok === true, b.ok === true ? `room ${r.room.id} finished` : `the agent script failed: ${String(b.error ?? '').slice(0, 300)}`)
+  const r = runFor(c, b.run)
+  if (!r) return c.json({ error: 'no such run of yours' }, 404)
+  await finishRun(r, b.ok === true, b.ok === true ? `room ${r.room.id} finished` : `the agent script failed: ${String(b.error ?? '').slice(0, 300)}`)
   return c.json({ ok: true })
 })
 
@@ -310,11 +336,15 @@ web.post('/api/rooms/:id/run', async (c) => {
   if (!v) return c.json({ code: 'unknown-agent', text: 'start a visitor session first (POST /api/session)' }, 401)
   const mod = ROOMS[c.req.param('id')]
   if (!mod) return c.json({ error: 'no such room' }, 404)
+  // the body is read before the checks, so nothing awaits between "is this visitor idle?" and taking the slot
+  const raw = (await c.req.json().catch(() => ({})))?.edits
   if (v.run) return c.json({ code: 'rate-limited', text: 'one room run at a time', run: v.run.id }, 429)
-  const edits = checkEdits(mod.room, (await c.req.json().catch(() => ({})))?.edits)
+  const edits = checkEdits(mod.room, raw)
   if (typeof edits === 'string') return c.json({ error: edits }, 400)
+  if (active >= MAX_RUNS && queue.length >= MAX_QUEUE)
+    return c.json({ code: 'rate-limited', text: `every slot is taken and ${queue.length} runs are already waiting; try again in a minute`, position: queue.length + 1 }, 429)
   const sessions = Array.from({ length: mod.room.agents }, () => hexId('se_', 8))
-  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set() }
+  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set() }
   for (const s of sessions) { v.sessions.add(s); bySession.set(s, r) }
   runs.set(r.id, r)
   v.run = r
@@ -390,6 +420,9 @@ function follow() {
 }
 
 if (import.meta.main) {
+  // fail closed: without the dispatch key no job could ever be handed out safely
+  try { dispatchKey = readFileSync(DISPATCH_KEY, 'utf8').trim() } catch { console.error(`[gateway] no dispatch key at ${DISPATCH_KEY}; run npm run install`); process.exit(1) }
+  if (dispatchKey.length < 32) { console.error('[gateway] the dispatch key is too short'); process.exit(1) }
   const h = await call('ledger', 'GET', '/health').catch(() => null)
   lastSeq = h?.body?.seq ?? 0
   follow()

@@ -1,50 +1,44 @@
 /**
  * agents: the scripted agents. It has no socket of its own and reaches exactly one thing, the
- * gateway's agent socket: it takes a room run from the gateway's queue, plays that room's script as
- * the run's agents, and reports back. It holds no secret, no grant and no route; it proposes, and
- * hears back only what the gateway tells it.
+ * gateway's agent socket. It shows the gateway the dispatch key to be handed a room run, then plays
+ * that run in a process of its own (play.ts), which is given that one job and nothing else: its
+ * agents' keys, never the dispatch key or another visitor's job. It holds no secret, no grant and no
+ * route; it proposes, and hears back only what the gateway tells it.
  */
+import { fork } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DISPATCH_KEY, RUN } from '../lib/paths.ts'
 import { call, ServiceDown, sleep } from '../lib/sock.ts'
-import type { AgentCtx, Reply, RoomModule, Step } from '../../../rooms/lib/types.ts'
+import type { Job } from './play.ts'
 
-interface Job { run: string; room: string; edits: Record<string, string>; agents: string[]; sessions: string[] }
+const PLAY = join(import.meta.dirname, 'play.ts')
 
-async function play(job: Job): Promise<void> {
-  let ok = false, error = ''
-  try {
-    if (!/^r[1-9]$/.test(job.room)) throw new Error('no such room')
-    const mod = (await import(`../../../rooms/${job.room}/room.ts`)) as RoomModule
-    const ctx: AgentCtx = {
-      room: mod.room,
-      edits: job.edits,
-      agents: job.agents,
-      sleep,
-      async checkpoint(name: string) {
-        const r = await call('gateway', 'POST', '/agent/checkpoint', { run: job.run, name })
-        if (r.status !== 200) throw new Error(`checkpoint ${name}: ${r.status} ${JSON.stringify(r.body)}`)
-      },
-      async propose(step: Step, i = 0): Promise<Reply> {
-        const r = await call<Reply>('gateway', 'POST', '/propose', {
-          v: 1, agent: job.agents[i], session: job.sessions[i], room: job.room,
-          tool: step.tool, argv: step.argv, body: step.body ?? null, target: step.target ?? mod.room.target, why: step.why,
-        }, { timeoutMs: 200000 })
-        return r.body
-      },
-    }
-    await mod.agent(ctx)
-    ok = true
-  } catch (e) {
-    error = (e as Error).message
-  }
-  await call('gateway', 'POST', '/agent/done', { run: job.run, ok, error }).catch(() => {})
+function dispatchKey(): string {
+  const k = process.env.AIRLOCK_DISPATCH_KEY ?? (() => { try { return readFileSync(DISPATCH_KEY, 'utf8').trim() } catch { return '' } })()
+  delete process.env.AIRLOCK_DISPATCH_KEY
+  return k
+}
+
+function run(job: Job) {
+  // a clean environment: the child learns where the gateway is, and nothing else
+  const child = fork(PLAY, [], { env: { AIRLOCK_RUN: RUN }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+  child.send(job)
+  child.on('exit', (code) => {
+    if (code === 0) return
+    void call('gateway', 'POST', '/agent/done', { run: job.run, ok: false, error: `the agent process exited ${code}` }, { headers: { 'x-airlock-agent-key': job.keys[0] } }).catch(() => {})
+  })
 }
 
 async function loop() {
+  const key = dispatchKey()
+  if (!key) { console.error('[agents] no dispatch key; run npm run install'); process.exit(1) }
   console.log('[agents] waiting for room runs on the gateway')
   for (;;) {
     try {
-      const r = await call<Job>('gateway', 'GET', '/agent/next', undefined, { timeoutMs: 30000 })
-      if (r.status === 200 && r.body) void play(r.body)
+      const r = await call<Job>('gateway', 'GET', '/agent/next', undefined, { timeoutMs: 30000, headers: { 'x-airlock-dispatch': key } })
+      if (r.status === 200 && r.body) run(r.body)
+      else if (r.status === 401) { console.error('[agents] the gateway refused the dispatch key'); await sleep(2000) }
     } catch (e) {
       if (!(e instanceof ServiceDown)) console.error('[agents]', (e as Error).message)
       await sleep(500)

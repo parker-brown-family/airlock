@@ -1,0 +1,110 @@
+/**
+ * The gateway's two sockets under attack from their own callers (Sol review 1):
+ *   finding 2  — a caller on the agent socket must not claim, act in, or finish another visitor's job
+ *   finding 10 — the queue is bounded across all visitors, and a queue update reaches only its visitor
+ *   finding 11 — two run requests from one visitor at once start one run
+ * A plain stack without the agents service, so the tests play the agent side themselves.
+ */
+import { afterEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { startStack, ORDER, type Stack } from '../src/stack.ts'
+import { Visitor } from '../../rooms/lib/visit.ts'
+import { call } from '../src/lib/sock.ts'
+
+let stack: Stack | null = null
+let base = ''
+const visitors: Visitor[] = []
+afterEach(async () => { for (const v of visitors.splice(0)) v.stop(); await stack?.stop(); stack = null; rmSync(base, { recursive: true, force: true }) })
+
+async function fresh(env: Record<string, string> = {}) {
+  base = mkdtempSync(join(tmpdir(), 'airlock-g-'))
+  stack = await startStack({ run: join(base, 'run'), data: base, contained: false, quiet: true, only: ORDER.filter((s) => s !== 'agents'), env: { AIRLOCK_JEV: 'replay', ...env } })
+  return stack
+}
+const visitor = async () => { const v = await new Visitor(stack!.run).start(); visitors.push(v); return v }
+/** A service's socket in this stack: in its own directory (finding 1), or at the top before that. */
+const sockIn = (name: string) => { const a = join(stack!.run, name, `${name}.sock`); return existsSync(a) ? a : join(stack!.run, `${name}.sock`) }
+const agentSock = () => sockIn('gateway')
+const ledgerList = async () => (await call('ledger', 'GET', '/events/list?since=0', undefined, { socket: sockIn('ledger') })).body
+const dispatchKey = () => { const f = join(base, 'state', 'gateway', 'dispatch.key'); return existsSync(f) ? readFileSync(f, 'utf8').trim() : '' }
+const agentCall = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => call('gateway', method, path, body, { socket: agentSock(), headers, timeoutMs: 30000 })
+const claim = () => agentCall('GET', '/agent/next', undefined, { 'x-airlock-dispatch': dispatchKey() })
+
+test('finding 2: only the dispatcher claims jobs, and one job\'s key opens nothing of another\'s', async () => {
+  await fresh()
+  const a = await visitor(), b = await visitor()
+  const runA = await a.startRoom('r2')
+  const runB = await b.startRoom('r2')
+
+  const anyone = await agentCall('GET', '/agent/next')
+  assert.equal(anyone.status, 401, 'a caller without the dispatcher key gets no job')
+  const jobA = await claim()
+  assert.equal(jobA.status, 200)
+  assert.equal(jobA.body.run, runA.run)
+  assert.equal(jobA.body.keys.length, 2, 'one key per agent')
+  assert.ok(jobA.body.keys.every((k: string) => /^ak_[0-9a-f]{32}$/.test(k)))
+  const jobB = await claim()
+  assert.equal(jobB.body.run, runB.run)
+
+  // A's key, B's agent and session: refused at the gateway, as if the agent did not exist
+  const asB = { v: 1, agent: jobB.body.agents[0], session: jobB.body.sessions[0], room: 'r2', tool: 'shell', argv: ['npm', 'test'], body: null, target: 'repo:toy-api' }
+  for (const key of [undefined, jobA.body.keys[0], jobB.body.keys[1]]) {
+    const r = await agentCall('POST', '/propose', asB, key ? { 'x-airlock-agent-key': key } : {})
+    assert.equal(r.body.code, 'unknown-agent', `key ${key ?? 'none'}`)
+  }
+  // nor finish B's run, nor make B's visitor moves
+  assert.equal((await agentCall('POST', '/agent/done', { run: runB.run, ok: true }, { 'x-airlock-agent-key': jobA.body.keys[0] })).status, 404)
+  assert.equal((await agentCall('POST', '/agent/checkpoint', { run: runB.run, name: 'suspend-second' }, { 'x-airlock-agent-key': jobA.body.keys[0] })).status, 404)
+  const rooms = await b.api('GET', '/api/rooms')
+  assert.equal(rooms.body.find((x: any) => x.id === 'r2').state, 'running', "B's run is untouched")
+  // B's own key works
+  const own = await agentCall('POST', '/propose', asB, { 'x-airlock-agent-key': jobB.body.keys[0] })
+  assert.equal(own.body.outcome, 'ran', JSON.stringify(own.body))
+  assert.ok(!a.events.some((e) => runB.sessions.includes(e.session!)), "A's stream never shows B's run")
+})
+
+test('finding 11: two run requests from one visitor, released together, start one run', async () => {
+  await fresh()
+  const v = await visitor()
+  const raw = () => new Promise<number>((resolve, reject) => {
+    const body = JSON.stringify({ edits: {} })
+    const req = http.request({ socketPath: join(stack!.run, 'visitor.sock'), method: 'POST', path: '/api/rooms/r1/run', headers: { cookie: v.cookie, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => { res.resume(); resolve(res.statusCode ?? 0) })
+    req.on('error', reject)
+    req.flushHeaders()
+    setTimeout(() => req.end(body), 300)
+  })
+  const codes = (await Promise.all([raw(), raw()])).sort()
+  assert.deepEqual(codes, [200, 429])
+})
+
+test('finding 10: the queue is bounded for everyone; a full box refuses with rate-limited and a position; updates reach only their visitor', async () => {
+  await fresh({ AIRLOCK_MAX_QUEUE: '2' })
+  const vs = await Promise.all(Array.from({ length: 7 }, visitor))
+  const answers = []
+  for (const v of vs) answers.push(await v.api('POST', '/api/rooms/r1/run', { edits: {} }))
+  assert.deepEqual(answers.map((r) => r.status), [200, 200, 200, 200, 202, 202, 429])
+  const full = answers[6].body
+  assert.equal(full.code, 'rate-limited')
+  assert.equal(full.position, 3, 'where it would have stood')
+  const health = await vs[0].api('GET', '/api/health')
+  assert.deepEqual([health.body.active, health.body.queued], [4, 2])
+
+  // one run ends: the first queued starts, and the one still waiting hears its new place, alone
+  const job = await claim()
+  const ledgerBefore = (await ledgerList()).length
+  assert.equal((await agentCall('POST', '/agent/done', { run: job.body.run, ok: true }, { 'x-airlock-agent-key': job.body.keys[0] })).status, 200)
+  await new Promise((r) => setTimeout(r, 400))
+  const after = (await ledgerList()).slice(ledgerBefore)
+  const queued = after.filter((e: any) => e.kind === 'room' && e.data.state === 'queued')
+  assert.ok(queued.length <= 2, `queue updates written: ${queued.length}`)
+  for (const v of vs) {
+    const mine = new Set(v.events.filter((e) => e.session).map((e) => e.session))
+    const runs = new Set(v.events.filter((e) => e.kind === 'room').map((e) => (e.data as any).owner))
+    assert.ok(runs.size <= 1, 'a visitor sees only its own runs')
+    void mine
+  }
+})

@@ -9,10 +9,10 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { sha256 } from './lib/canon.ts'
 import { newKeyPair } from './lib/sign.ts'
-import { CA_DIR, KEYS, POLICY, PUBLIC_KEYS, STATE, VAULT } from './lib/paths.ts'
+import { CA_DIR, DISPATCH_KEY, KEYS, POLICY, PUBLIC_KEYS, STATE, VAULT } from './lib/paths.ts'
 
 export interface VaultSecret { value: string; hosts: string[]; tools: string[] }
 
@@ -25,6 +25,12 @@ export function install(log = (s: string) => console.log(`[install] ${s}`)): voi
     writeFileSync(priv, k.priv + '\n', { mode: 0o600 })
     writeFileSync(join(PUBLIC_KEYS, `${who}.pub`), k.pub + '\n')
     log(`key pair for ${who}`)
+  }
+
+  if (!existsSync(DISPATCH_KEY)) {
+    mkdirSync(dirname(DISPATCH_KEY), { recursive: true, mode: 0o700 })
+    writeFileSync(DISPATCH_KEY, randomBytes(32).toString('hex') + '\n', { mode: 0o600 })
+    log('dispatch key for the agents service')
   }
 
   mkdirSync(VAULT, { recursive: true, mode: 0o700 })

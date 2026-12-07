@@ -20,9 +20,9 @@
  * command its own process, memory and CPU caps (containment/cgroup.ts).
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { CA_DIR, DATA, EGRESS_DIR, KEYS, LEDGER_DIR, POLICY, PUBLIC_KEYS, ROOT, RUN, STATE, VAULT, egressSock, sockOf } from '../services/src/lib/paths.ts'
+import { CA_DIR, DATA, DISPATCH_KEY, EGRESS_DIR, KEYS, LEDGER_DIR, POLICY, PUBLIC_KEYS, ROOT, RUN, STATE, VAULT, egressSock, sockOf } from '../services/src/lib/paths.ts'
 import { ENTRY, ORDER, type Svc } from '../services/src/stack.ts'
 import { delegateSelf } from './cgroup.ts'
 
@@ -43,7 +43,7 @@ export function mountsFor(svc: Svc): Mount[] {
     case 'trust': return [['ro', join(KEYS, 'trust.key')], ['rw', join(STATE, 'trust')]]
     case 'executor': return [['ro', PUBLIC_KEYS], ['ro', VAULT], ['ro', join(CA_DIR, 'ca.pem')]]
     case 'monitor': return []
-    case 'gateway': return []
+    case 'gateway': return [['ro', DISPATCH_KEY]]
     case 'agents': return []
     case 'egress': return [['ro', join(POLICY, 'egress.json')], ['ro', join(STATE, 'egress')], ['ro', join(CA_DIR, 'hosts')]]
     case 'targets': return [['rw', join(STATE, 'targets')], ['ro', join(STATE, 'egress')]]
@@ -75,7 +75,9 @@ export function serviceArgs(svc: Svc, commandsCgroup: string | null = null): str
   // egress alone may read the credentials it adds on the way out; optional, since a box without them simply has no live Jev
   if (svc === 'egress' && existsSync(join(DATA, '.env'))) a.push('--ro-bind', join(DATA, '.env'), join(DATA, '.env'))
   a.push('--clearenv', '--setenv', 'PATH', `${NODE_DIR}/bin:/usr/bin`, '--setenv', 'HOME', '/tmp', '--setenv', 'AIRLOCK_RUN', RUN, '--setenv', 'AIRLOCK_DATA', DATA, '--setenv', 'AIRLOCK_POLICY', POLICY, '--setenv', 'AIRLOCK_CONTAINED', '1')
-  for (const [k, v] of Object.entries(process.env)) if (k.startsWith('AIRLOCK_') && !['AIRLOCK_RUN', 'AIRLOCK_DATA', 'AIRLOCK_POLICY', 'AIRLOCK_CGROUP'].includes(k) && v !== undefined) a.push('--setenv', k, v)
+  for (const [k, v] of Object.entries(process.env)) if (k.startsWith('AIRLOCK_') && !['AIRLOCK_RUN', 'AIRLOCK_DATA', 'AIRLOCK_POLICY', 'AIRLOCK_CGROUP', 'AIRLOCK_DISPATCH_KEY'].includes(k) && v !== undefined) a.push('--setenv', k, v)
+  // the agents service is handed the dispatch key by value: its container mounts no state at all
+  if (svc === 'agents' && existsSync(DISPATCH_KEY)) a.push('--setenv', 'AIRLOCK_DISPATCH_KEY', readFileSync(DISPATCH_KEY, 'utf8').trim())
   // after --clearenv, or the variable is wiped
   if (commandsCgroup) a.push('--bind', commandsCgroup, CONTAINER_CGROUP, '--setenv', 'AIRLOCK_CGROUP', CONTAINER_CGROUP)
   a.push('--', process.execPath, join(ROOT, ENTRY[svc]))
