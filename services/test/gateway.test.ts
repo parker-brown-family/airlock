@@ -316,3 +316,74 @@ test('m3-2: an approval answer is exactly {"approve": true|false}; anything else
   assert.equal((await raw('POST', path, v.cookie, '{"approve":false}')).status, 200)
   assert.equal((await reply).body.code, 'approval-denied')
 })
+
+test('m3-4: open event streams are capped per visitor and for everyone, and a refused stream counts for nothing', async () => {
+  await fresh({ AIRLOCK_SSE_PER_VISITOR: '2', AIRLOCK_SSE_MAX: '3' })
+  const a = await visitor() // its own subscription is its first stream
+  await new Promise((r) => setTimeout(r, 100))
+  const a2 = await openEvents(a.cookie)
+  assert.equal(a2.status, 200)
+  const a3 = await openEvents(a.cookie)
+  assert.equal(a3.status, 429, 'a third stream for one visitor')
+  await a3.ended
+  assert.equal(JSON.parse(a3.text()).code, 'rate-limited')
+  const b = await visitor()
+  await new Promise((r) => setTimeout(r, 100))
+  const c = await visitor()
+  await new Promise((r) => setTimeout(r, 100))
+  const c2 = await openEvents(c.cookie)
+  assert.equal(c2.status, 429, 'the fourth stream on the box')
+  assert.equal((await b.api('GET', '/api/health')).body.streams, 3)
+  // a stream that ends gives its place back
+  a2.close()
+  await new Promise((r) => setTimeout(r, 200))
+  const c3 = await openEvents(c.cookie)
+  assert.equal(c3.status, 200, 'room again once one closed')
+  c3.close()
+})
+
+test('m3-4: an event stream ends by itself at its lifetime, and a reconnect resumes from Last-Event-ID, not from an old ?since', async () => {
+  await fresh({ AIRLOCK_SSE_LIFETIME_MS: '1500' })
+  const v = await visitor()
+  await v.startRoom('r1')
+  await claim()
+  await new Promise((r) => setTimeout(r, 300))
+  const s = await openEvents(v.cookie, {}, '/events?since=0')
+  assert.equal(s.status, 200)
+  const t0 = Date.now()
+  const done = await Promise.race([s.ended.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 4000))])
+  assert.ok(done, 'the stream ended by itself')
+  assert.ok(Date.now() - t0 >= 1000, 'not before its lifetime')
+  const ids = [...s.text().matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]))
+  assert.ok(ids.length > 0)
+  const last = Math.max(...ids)
+  const back = await openEvents(v.cookie, { 'last-event-id': String(last) }, '/events?since=0')
+  await new Promise((r) => setTimeout(r, 300))
+  back.close()
+  const again = [...back.text().matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]))
+  assert.ok(again.every((id) => id > last), `replayed ${again.filter((id) => id <= last).length} events it had already sent`)
+})
+
+test('m3-4: the line of answered runs waiting to resume is capped; past it the answer is refused and the approval stays pending', async () => {
+  await fresh({ AIRLOCK_MAX_RESUME: '1' })
+  const waiting = []
+  for (let i = 0; i < 2; i++) {
+    const v = await visitor()
+    const run = await v.startRoom('r4')
+    const { reply } = await asAgent(PROD)
+    const ask = await v.waitFor(run.sessions, (e) => e.kind === 'approval' && (e.data as any).state === 'pending')
+    waiting.push({ v, path: `/api/approvals/${(ask.data as any).approval}`, reply })
+  }
+  // four new runs take every slot
+  for (let i = 0; i < 4; i++) assert.equal((await (await visitor()).api('POST', '/api/rooms/r1/run', { edits: {} })).status, 200)
+  assert.equal((await waiting[0].v.api('POST', waiting[0].path, { approve: true })).status, 200, 'first answer: first in the resume line')
+  const full = await waiting[1].v.api('POST', waiting[1].path, { approve: true })
+  assert.equal(full.status, 429, JSON.stringify(full.body))
+  assert.equal(full.body.code, 'rate-limited')
+  // a slot frees: the first resumes, the line empties, and the second answer is taken now
+  const job = await claim()
+  await agentCall('POST', '/agent/done', { run: job.body.run, ok: true }, { 'x-airlock-agent-key': job.body.keys[0] })
+  assert.equal((await waiting[0].reply).body.outcome, 'ran', 'the first resumed in the freed slot')
+  assert.equal((await waiting[1].v.api('POST', waiting[1].path, { approve: true })).status, 200, 'the approval was still pending')
+  waiting[1].reply.catch(() => {}) // in line for a slot when the stack stops
+})

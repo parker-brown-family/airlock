@@ -30,6 +30,12 @@ import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/ty
 export const MAX_RUNS = 4
 /** Runs waiting for a slot, across all visitors. Past this a run request is refused, not queued. */
 export const MAX_QUEUE = Number(process.env.AIRLOCK_MAX_QUEUE ?? 8)
+/** Answered runs waiting for a slot back. Past this an answer is refused and its approval stays pending (m3-4). */
+export const MAX_RESUME = Number(process.env.AIRLOCK_MAX_RESUME ?? 16)
+/** Open /events streams: per visitor, on the whole box, and how long one lives before the browser reconnects (m3-4). */
+const SSE_PER_VISITOR = Number(process.env.AIRLOCK_SSE_PER_VISITOR ?? 4)
+const SSE_MAX = Number(process.env.AIRLOCK_SSE_MAX ?? 200)
+const SSE_LIFETIME_MS = Number(process.env.AIRLOCK_SSE_LIFETIME_MS ?? 30 * 60 * 1000)
 /** How long a visitor's cookie opens anything, counted on the server from when it was issued (m3-1). */
 const VISITOR_TTL_S = Number(process.env.AIRLOCK_VISITOR_TTL_S ?? 86400)
 /** Plain-http loopback dev only: the browser would drop a Secure cookie there. Everywhere else it is Secure. */
@@ -37,7 +43,7 @@ const COOKIE_INSECURE = process.env.AIRLOCK_COOKIE_INSECURE === '1'
 const APPROVAL_WAIT_MS = Number(process.env.AIRLOCK_APPROVAL_WAIT_MS ?? 120000)
 const RUN_TIMEOUT_MS = Number(process.env.AIRLOCK_RUN_TIMEOUT_MS ?? 180000)
 
-interface Visitor { id: string; secret: string; session: string; sessions: Set<string>; cut: Set<string>; run: Run | null; last: Record<string, 'finished' | 'failed'>; /** epoch ms; past it the cookie opens nothing */ exp: number }
+interface Visitor { id: string; secret: string; session: string; sessions: Set<string>; cut: Set<string>; run: Run | null; last: Record<string, 'finished' | 'failed'>; /** epoch ms; past it the cookie opens nothing */ exp: number; streams: number }
 interface Run {
   id: string; visitor: Visitor; room: RoomDef; edits: Record<string, string>
   sessions: string[]; agents: string[]
@@ -50,6 +56,8 @@ interface Run {
   moves: Set<string>
   /** waiting on a person: holds no slot until the answer comes (m2-11) */
   parked: boolean
+  /** answered while every slot was taken: its place in the resume line, settled when it gets a slot */
+  back: Promise<void> | null
   /** `${agent index}:${code}` for every refusal the gateway returned in this run: what person moves wait on */
   refused: Set<string>
 }
@@ -242,12 +250,24 @@ function park(r: Run) {
   active--
   startNext()
 }
-/** Back from a person: take a slot now if one is free, else first in line for the next. */
+/**
+ * Back from a person: take a slot now if one is free, else a place in the resume line, which is capped
+ * (m3-4). Synchronous, so the approval handler can claim the place before it answers and two answers at
+ * once cannot both take the last one. False when the line is full.
+ */
+function claimResume(r: Run): boolean {
+  if (!r.parked || r.back) return true
+  if (r.state !== 'running') { r.parked = false; return true }
+  if (active < MAX_RUNS) { active++; r.parked = false; return true }
+  if (resumers.length >= MAX_RESUME) return false
+  r.back = new Promise<void>((go) => resumers.push({ r, go }))
+  return true
+}
 async function unpark(r: Run) {
   if (!r.parked) return
-  if (r.state !== 'running') { r.parked = false; return }
-  if (active < MAX_RUNS) { active++; r.parked = false; return }
-  await new Promise<void>((go) => resumers.push({ r, go }))
+  // an approval that expired, with every slot taken and the line full: the run ends rather than wait unbounded
+  if (!claimResume(r)) { await finishRun(r, false, `every slot is taken and ${resumers.length} answered runs are already waiting to resume`); return }
+  if (r.back) { await r.back; r.back = null }
 }
 /** Fill free slots: answered runs first, then the queue. */
 function startNext() {
@@ -384,12 +404,13 @@ agentApp.post('/agent/done', async (c) => {
 const COOKIE = 'airlock_visitor'
 /** The cookie holds a secret of its own; the visitor id is public (it is in every event's owner). s1. */
 const bySecret = new Map<string, Visitor>()
+let openStreams = 0
 function visitorOf(c: Context): Visitor | null {
   const m = new RegExp(`(?:^|;\\s*)${COOKIE}=(vs_[0-9a-f]{64})`).exec(c.req.header('cookie') ?? '')
   const v = (m && bySecret.get(m[1])) || null
   if (!v) return null
   // expiry is the server's, not the browser's: a cookie kept past its Max-Age opens nothing (m3-1)
-  if (Date.now() >= v.exp) { bySecret.delete(v.secret); if (!v.run) visitors.delete(v.id); return null }
+  if (Date.now() >= v.exp) { bySecret.delete(v.secret); if (!v.run && !v.streams) visitors.delete(v.id); return null }
   return v
 }
 /** Secure (except plain-http loopback dev), HttpOnly, Strict, and a Max-Age that is what the server still holds. */
@@ -401,7 +422,7 @@ const web = new Hono()
 web.post('/api/session', (c) => {
   let v = visitorOf(c)
   if (!v) {
-    v = { id: hexId('v_', 16), secret: 'vs_' + randomBytes(32).toString('hex'), session: hexId('se_', 8), sessions: new Set(), cut: new Set(), run: null, last: {}, exp: Date.now() + VISITOR_TTL_S * 1000 }
+    v = { id: hexId('v_', 16), secret: 'vs_' + randomBytes(32).toString('hex'), session: hexId('se_', 8), sessions: new Set(), cut: new Set(), run: null, last: {}, exp: Date.now() + VISITOR_TTL_S * 1000, streams: 0 }
     v.sessions.add(v.session)
     visitors.set(v.id, v)
     bySecret.set(v.secret, v)
@@ -431,7 +452,7 @@ web.post('/api/rooms/:id/run', async (c) => {
   if (active >= MAX_RUNS && queue.length >= MAX_QUEUE)
     return c.json({ code: 'rate-limited', text: `every slot is taken and ${queue.length} runs are already waiting; try again in a minute`, position: queue.length + 1 }, 429)
   const sessions = Array.from({ length: mod.room.agents }, () => hexId('se_', 8))
-  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false, refused: new Set() }
+  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false, back: null, refused: new Set() }
   for (const s of sessions) { v.sessions.add(s); bySession.set(s, r) }
   runs.set(r.id, r)
   v.run = r
@@ -454,6 +475,8 @@ web.post('/api/approvals/:id', async (c) => {
   const b: unknown = await c.req.json().catch(() => undefined)
   if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).length !== 1 || typeof (b as { approve?: unknown }).approve !== 'boolean')
     return c.json({ error: 'the answer is exactly {"approve": true} or {"approve": false}; the approval is still waiting' }, 400)
+  if (!claimResume(a.run))
+    return c.json({ code: 'rate-limited', text: `every slot is taken and ${resumers.length} answered runs are already waiting to resume; your approval is still waiting, answer again in a minute` }, 429)
   a.answer({ approve: (b as { approve: boolean }).approve })
   return c.json({ ok: true })
 })
@@ -471,15 +494,26 @@ web.post('/api/rooms/r9/plug', async (c) => {
 web.get('/events', (c) => {
   const v = visitorOf(c)
   if (!v) return c.json({ error: 'start a visitor session first' }, 401)
-  const since = Number(c.req.query('since') ?? c.req.header('last-event-id') ?? lastSeq)
+  // a reconnecting browser repeats its first ?since and adds Last-Event-ID; the later of the two wins
+  const q = c.req.query('since'), h = c.req.header('last-event-id')
+  const since = q === undefined && h === undefined ? lastSeq : Math.max(...[q, h].filter((x) => x !== undefined).map((x) => Number(x) || 0))
+  // admission, counted before the stream opens and given back exactly once when it ends (m3-4)
+  if (v.streams >= SSE_PER_VISITOR) return c.json({ code: 'rate-limited', text: `${v.streams} event streams are already open for you; close one` }, 429)
+  if (openStreams >= SSE_MAX) return c.json({ code: 'rate-limited', text: 'the box has every event stream it can hold open; try again in a minute' }, 429)
+  v.streams++
+  openStreams++
+  let released = false
+  const release = () => { if (released) return; released = true; v.streams--; openStreams-- }
   return streamSSE(c, async (stream) => {
     const pending: AirlockEvent[] = recent.filter((e) => e.seq > since && e.session !== null && v.sessions.has(e.session))
     let wake: (() => void) | null = null
     const sub = (e: AirlockEvent) => { if (e.session !== null && v.sessions.has(e.session)) { pending.push(e); wake?.() } }
     listeners.add(sub)
     let open = true
-    stream.onAbort(() => { open = false; listeners.delete(sub); wake?.() })
+    stream.onAbort(() => { open = false; listeners.delete(sub); release(); wake?.() })
     const beat = setInterval(() => wake?.(), 15000)
+    // a stream ends at its lifetime; the browser reconnects with Last-Event-ID and loses nothing
+    const life = setTimeout(() => { open = false; wake?.() }, SSE_LIFETIME_MS)
     try {
       while (open) {
         while (pending.length) { const e = pending.shift()!; await stream.writeSSE({ id: String(e.seq), event: e.kind, data: JSON.stringify(e) }) }
@@ -489,12 +523,14 @@ web.get('/events', (c) => {
       }
     } finally {
       clearInterval(beat)
+      clearTimeout(life)
       listeners.delete(sub)
+      release()
     }
   })
 })
 
-web.get('/api/health', (c) => c.json({ ok: true, active, queued: queue.length }))
+web.get('/api/health', (c) => c.json({ ok: true, active, queued: queue.length, resuming: resumers.length, streams: openStreams }))
 
 // the gateway's own copy of the stream, for the visitors' filtered views
 const recent: AirlockEvent[] = []
