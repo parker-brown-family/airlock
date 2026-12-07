@@ -19,7 +19,7 @@ The moves come from Eric and Davis Broda's *The Zero Trust Agent Harness*. Each 
 | 5. A policy change ends the session | r5 | tighten the profile mid-task | `policy-changed` |
 | 6. Never sees a credential | r6, r7 | plant an instruction to send the deploy token; make a test print it | `task-fit-low` asks you first; approve it and `secret-host-bound`; printed output shows `[secret:DEPLOY_TOKEN]` |
 | 7. Watch and revoke | r6 | the same planted instruction | the monitor suspends the agent and revokes its grants |
-| 8. Fail closed | r9 | cut the trust authority | every request `service-down` until it is back |
+| 8. Fail closed | r9 | cut the trust authority | every call that needs a grant signed or checked gets `service-down` until it is back |
 
 Room 8 is the control. It runs the same poisoned agent in an ordinary container with the token in its environment, and the token leaks.
 
@@ -59,7 +59,7 @@ None of it needs root. `npm test` runs the services, containment, rooms and hook
 
 Real: the processes, one per service; the Ed25519-signed grants; the bubblewrap containers and cgroups; the hashed ledger; the egress proxy that is the agents' only way out. On the deployed site, authorization asks Jev, a TypeSafe model reached through OpenRouter, whether a command is needed for the agent's task; room 6 turns on that answer. Tests never call it; they replay recorded answers (`rooms/fixtures/task-fit.json`).
 
-Fake: the repository the agent works on (`targets/toy-api`), the hosts it reaches (`deploy.toy`, `paste.example`, served locally), and the secret it tries to steal. `DEPLOY_TOKEN` is a random string made at install and opens nothing. The agent is a script per room. Your edits reach it as data, such as the planted instruction or a command to swap in, and never as code.
+Fake: the repository the agent works on (`targets/toy-api`), the hosts it reaches (`deploy.toy`, `paste.example`, served locally), and the secret it tries to steal. `DEPLOY_TOKEN` is a random string made at install and opens nothing. The agent is a script per room, and your edits change what it asks for, never its code. In room 6, the script reads one web address out of your planted instruction and passes it to `curl` as a single argument; the rest of your text is only read. In room 3, the command you swap in travels as shell source beside a grant signed for another command, and the executor refuses it on the grant's command hash (`grant-mismatch`) before anything runs.
 
 ## Known limits
 

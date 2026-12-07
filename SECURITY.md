@@ -14,7 +14,7 @@ The deployed site also holds keys that are real:
 
 - the Ed25519 keys that sign grants and decisions;
 - the secret the edge Worker adds to every request, which the origin checks;
-- an API key for Jev, used for room 6's task-fit question. Only the egress container mounts it.
+- an API key for Jev, which authorization asks whether a command is needed for the agent's task. Only the egress container mounts it.
 
 A way to any of these, a grant the trust authority did not sign that the executor accepts, a command that runs without a grant, or one visitor's action reaching another visitor's run are the reports that matter most.
 
@@ -22,6 +22,6 @@ A way to any of these, a grant the trust authority did not sign that the executo
 
 In scope: this repository and https://airlock.brownfamilysports.com.
 
-Out of scope: denial of service and load testing (the edge limits requests per address), attacks on Cloudflare or GitHub themselves, and social engineering.
+Out of scope: denial of service and load testing, attacks on Cloudflare or GitHub themselves, and social engineering. The edge limits only `/api/*`, to 20 requests in 10 seconds per client address as Cloudflare reports it; pages and the event stream are not limited there.
 
 We'll acknowledge a report within a few days. With your permission, we'll credit you in the fix.
