@@ -205,3 +205,16 @@ test('m2-6: an http production deploy waits for a person before any grant, and a
   assert.equal((await reply).body.code, 'approval-denied')
   assert.equal((await ledgerList()).filter((e: any) => e.kind === 'grant').length, 0)
 })
+
+test('s2: every change to the visitor\'s plug leaves a service event for that visitor, including the restore a new room makes', async () => {
+  await fresh()
+  const v = await visitor()
+  const other = await visitor()
+  assert.equal((await v.api('POST', '/api/rooms/r9/plug', { trust: 'down' })).status, 200)
+  await v.startRoom('r1')
+  await claim() // the job exists once the run is set up
+  await new Promise((r) => setTimeout(r, 300))
+  const plug = v.events.filter((e) => e.kind === 'service').map((e) => [(e.data as any).state, (e.data as any).scope])
+  assert.deepEqual(plug, [['down', 'visitor'], ['up', 'visitor']], 'the new room put trust back, and said so')
+  assert.ok(!other.events.some((e) => e.kind === 'service'), 'nobody else hears it')
+})

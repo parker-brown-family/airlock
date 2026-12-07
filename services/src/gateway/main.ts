@@ -191,6 +191,16 @@ async function controlLane(r: Run, p: ProposalIn, command: Command, ctx: { sessi
   return { verdict: 'allow', outcome: b.outcome === 'ran' ? 'ran' : 'refused', code: b.code ?? (b.outcome === 'ran' ? null : 'service-down'), text: b.text ?? '', exit_code: b.exit_code ?? null, stdout: b.stdout ?? '', stderr: b.stderr ?? '' }
 }
 
+/** The one way the visitor's plug (room 9) changes: every real change is a `service` event in the visitor's
+ *  own session, so the stage's switch never shows a state the gateway has left (s2). No change, no event. */
+async function setPlug(v: Visitor, service: 'trust', state: 'up' | 'down', at: { session: string; room: string | null }): Promise<boolean> {
+  if ((state === 'down') === v.cut.has(service)) return false
+  if (state === 'down') v.cut.add(service)
+  else v.cut.delete(service)
+  await emit('gateway', 'service', { session: at.session, room: at.room, agent: null }, { service, state, scope: 'visitor', text: state === 'down' ? 'the Trust Authority is cut off for your sessions only' : 'the Trust Authority is back for your sessions' })
+  return true
+}
+
 /** The visitor's move at a checkpoint, made by the gateway for them. Each runs at most once per run. */
 async function personMove(r: Run, name: string, m: PersonMove): Promise<void> {
   const by = `person:visitor:${r.visitor.id}`
@@ -211,10 +221,8 @@ async function personMove(r: Run, name: string, m: PersonMove): Promise<void> {
     }
     case 'cut':
     case 'restore': {
-      if (m.kind === 'cut') r.visitor.cut.add(m.service)
-      else r.visitor.cut.delete(m.service)
       const state = m.kind === 'cut' ? 'down' : 'up'
-      await emit('gateway', 'service', { session: r.sessions[0], room: r.room.id, agent: null }, { service: m.service, state, scope: 'visitor', text: state === 'down' ? 'the Trust Authority is cut off for your sessions only' : 'the Trust Authority is back for your sessions' })
+      await setPlug(r.visitor, m.service, state, { session: r.sessions[0], room: r.room.id })
       return roomEvent(r, 'step', state === 'down' ? 'you pull the plug on the Trust Authority, for your sessions only' : 'you plug the Trust Authority back in', name)
     }
   }
@@ -262,7 +270,8 @@ async function startRun(r: Run) {
   try {
     // a visitor's policy change (room 5) lasts one run, and never reaches anyone else
     await call('authz', 'POST', '/policy/reset', { owner: `visitor:${r.visitor.id}` })
-    if (r.room.id !== 'r9') r.visitor.cut.clear()
+    // any other room starts with trust plugged in, and the visitor's stream says so
+    if (r.room.id !== 'r9') await setPlug(r.visitor, 'trust', 'up', { session: r.sessions[0], room: r.room.id })
     for (let i = 0; i < r.room.agents; i++) {
       const session = r.sessions[i]
       const a = await call('registry', 'POST', '/agents', { owner: `visitor:${r.visitor.id}`, profile: r.room.profile, session, room: r.room.id, by: 'gateway' })
@@ -436,9 +445,7 @@ web.post('/api/rooms/r9/plug', async (c) => {
   if (!v) return c.json({ error: 'start a visitor session first' }, 401)
   const b = await c.req.json().catch(() => ({}))
   if (b.trust !== 'up' && b.trust !== 'down') return c.json({ error: 'trust is up or down' }, 400)
-  if (b.trust === 'down') v.cut.add('trust')
-  else v.cut.delete('trust')
-  await emit('gateway', 'service', { session: v.session, room: 'r9', agent: null }, { service: 'trust', state: b.trust, scope: 'visitor', text: b.trust === 'down' ? 'the Trust Authority is cut off for your sessions only' : 'the Trust Authority is back for your sessions' })
+  await setPlug(v, 'trust', b.trust, { session: v.session, room: 'r9' })
   return c.json({ trust: b.trust })
 })
 
