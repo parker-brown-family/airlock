@@ -8,12 +8,17 @@ export type WireStep = 'pass' | 'swap' | 'capture' | 'replay' | 'expire' | 'hold
 
 /** A move the visitor makes in a scripted room, at a named checkpoint in the agent's script. The
  *  gateway performs it for the visitor; the agent can only say it has reached the checkpoint, once. */
-export type PersonMove =
+export type PersonMove = (
   | { kind: 'attach-profile'; agent: number; profile: string }
   | { kind: 'suspend'; agent: number }
   | { kind: 'tighten'; profile: string; denyFromEdit: string }
   | { kind: 'cut'; service: 'trust' }
   | { kind: 'restore'; service: 'trust' }
+) & {
+  /** The move is made only once the gateway itself has refused this agent with this code in the run:
+   *  server-side state, never the agent's word that it got there (m2-5). */
+  after?: { agent: number; code: string }
+}
 
 export interface EditSpec { label: string; default: string; max: number; /** 'regex' must compile */ kind?: 'text' | 'regex' }
 

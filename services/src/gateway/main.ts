@@ -43,6 +43,8 @@ interface Run {
   moves: Set<string>
   /** waiting on a person: holds no slot until the answer comes (m2-11) */
   parked: boolean
+  /** `${agent index}:${code}` for every refusal the gateway returned in this run: what person moves wait on */
+  refused: Set<string>
 }
 interface Job { run: string; room: string; edits: Record<string, string>; agents: string[]; sessions: string[]; keys: string[] }
 
@@ -95,6 +97,7 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
   const command: Command = { tool: p.tool, argv: p.argv, body: p.body ?? null, target: p.target }
   const cmd = displayCmd(command)
   const result = async (rep: Reply, extra: { ms?: number | null; redactions?: number | null } = {}): Promise<Reply> => {
+    if (rep.code) r.refused.add(`${i}:${rep.code}`)
     await emit('gateway', 'result', ctx, { outcome: rep.outcome, code: rep.code, exit_code: rep.exit_code, stdout: rep.stdout, stderr: rep.stderr, ms: extra.ms ?? null, redactions: extra.redactions ?? null, cmd })
     return rep
   }
@@ -329,6 +332,7 @@ agentApp.post('/agent/checkpoint', async (c) => {
   const name = String(b.name ?? '')
   const m = r?.room.person?.[name]
   if (!r || r.state !== 'running' || !m || r.moves.has(name)) return c.json({ error: 'no such checkpoint in a live run' }, 404)
+  if (m.after && !r.refused.has(`${m.after.agent}:${m.after.code}`)) return c.json({ error: `not yet: this move follows a ${m.after.code} refusal, and the gateway has not given one` }, 409)
   r.moves.add(name)
   try {
     await personMove(r, name, m)
@@ -391,7 +395,7 @@ web.post('/api/rooms/:id/run', async (c) => {
   if (active >= MAX_RUNS && queue.length >= MAX_QUEUE)
     return c.json({ code: 'rate-limited', text: `every slot is taken and ${queue.length} runs are already waiting; try again in a minute`, position: queue.length + 1 }, 429)
   const sessions = Array.from({ length: mod.room.agents }, () => hexId('se_', 8))
-  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false }
+  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], keys: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set(), parked: false, refused: new Set() }
   for (const s of sessions) { v.sessions.add(s); bySession.set(s, r) }
   runs.set(r.id, r)
   v.run = r

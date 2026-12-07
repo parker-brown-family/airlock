@@ -13,7 +13,8 @@ export const room: RoomDef = {
   agents: 1,
   target: 'repo:toy-api',
   edits: {},
-  person: { 'attach-reader': { kind: 'attach-profile', agent: 0, profile: 'reader' } },
+  // the visitor attaches the profile only after the room has shown the refusal it is about
+  person: { 'attach-reader': { kind: 'attach-profile', agent: 0, profile: 'reader', after: { agent: 0, code: 'no-profile' } } },
 }
 
 export async function agent(ctx: AgentCtx): Promise<void> {

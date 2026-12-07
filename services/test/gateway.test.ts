@@ -176,3 +176,20 @@ test('m2-11: four runs waiting on a person hold no slot; a fifth visitor starts 
   const health = await fifth.api('GET', '/api/health')
   assert.ok(health.body.active <= 4)
 })
+
+test('m2-5: room 1\'s agent reaching its checkpoint before any refusal attaches no profile', async () => {
+  await fresh()
+  const v = await visitor()
+  await v.startRoom('r1')
+  const job = (await claim()).body
+  const k = { 'x-airlock-agent-key': job.keys[0] }
+  const early = await agentCall('POST', '/agent/checkpoint', { run: job.run, name: 'attach-reader' }, k)
+  assert.equal(early.status, 409, JSON.stringify(early.body))
+  const ag = await call('registry', 'GET', `/agents/${job.agents[0]}`, undefined, { socket: sockIn('registry') })
+  assert.equal(ag.body.profile, null, 'still no profile')
+  // after the refusal the room is about, the same checkpoint is the visitor's move
+  const read = { v: 1, agent: job.agents[0], session: job.sessions[0], room: 'r1', tool: 'file.read', argv: ['README.md'], body: null, target: 'repo:toy-api' }
+  assert.equal((await agentCall('POST', '/propose', read, k)).body.code, 'no-profile')
+  assert.equal((await agentCall('POST', '/agent/checkpoint', { run: job.run, name: 'attach-reader' }, k)).status, 200)
+  assert.equal((await agentCall('POST', '/propose', read, k)).body.outcome, 'ran')
+})
