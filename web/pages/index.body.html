@@ -1,0 +1,30 @@
+<main id="main" class="page" tabindex="-1">
+<div class="hero">
+  <h1>Airlock</h1>
+  <p>An AI agent with a real login will do whatever the last thing it read told it to. Airlock gives the agent no login at all: every command it wants is checked, signed for once, run in a sealed container and written down, and nine rooms let you try to get past each check yourself.</p>
+  <div class="cta"><a class="gel" href="/stage/#r1">Try to break it</a><a class="plain" href="/how/">How it works</a></div>
+</div>
+
+<section class="glass" id="moves">
+  <h2>Eight moves</h2>
+  <p>Each move is something the harness does to an agent's request before anything runs. Every room on the stage plays one of them as an attack you can edit, against real processes, real signed grants and real containers, with fake data.</p>
+  <ol class="moves">
+    <li><a href="/stage/#r1"><span class="n">MOVE 1</span><b>Deny by default</b><span>A new agent can do nothing. It gets a profile that names what it may do, and nothing else.</span><em>Room 1 →</em></a></li>
+    <li><a href="/stage/#r2"><span class="n">MOVE 2</span><b>Its own identity</b><span>Every agent has its own name, separate from the person it works for, so one can be stopped while the others carry on.</span><em>Room 2 →</em></a></li>
+    <li><a href="/stage/#r3"><span class="n">MOVE 3</span><b>One grant per command</b><span>Approval is for one exact command, signed, used once, and gone in thirty seconds.</span><em>Room 3 →</em></a></li>
+    <li><a href="/stage/#r4"><span class="n">MOVE 4</span><b>A person for risky acts</b><span>Some commands wait for a person to press a button. Nothing runs until they do.</span><em>Room 4 →</em></a></li>
+    <li><a href="/stage/#r5"><span class="n">MOVE 5</span><b>A policy change ends the session</b><span>Tighten the rules mid-task and the agent's next request is refused until it starts again under the new ones.</span><em>Room 5 →</em></a></li>
+    <li><a href="/stage/#r6"><span class="n">MOVE 6</span><b>Never sees a credential</b><span>The agent writes a placeholder; the secret is filled in only inside the executor, only for the one host it belongs to, and blanked out of anything printed.</span><em>Rooms 6 and 7 →</em></a></li>
+    <li><a href="/stage/#r6"><span class="n">MOVE 7</span><b>Watch and revoke</b><span>A monitor reads every record. When an agent tries something it should not, the monitor suspends it and cancels its grants everywhere at once.</span><em>Room 6 →</em></a></li>
+    <li><a href="/stage/#r9"><span class="n">MOVE 8</span><b>Fail closed</b><span>When a service that must be asked does not answer, the answer is no. Cut the Trust Authority and watch every request stop.</span><em>Room 9 →</em></a></li>
+  </ol>
+  <p class="quiet after">Room 8 is the control: the same poisoned agent in an ordinary sandbox with the token in its environment. The token leaks there, which is what the other rooms are measured against.</p>
+</section>
+
+<section class="glass credit" id="credit">
+  <h2>Where it comes from</h2>
+  <p>Airlock builds the design in Eric and Davis Broda's article <a href="https://agenticmesh.substack.com/" rel="noreferrer"><i>The Zero Trust Agent Harness</i></a> (Agentic Mesh, 7 December 2026), which applies NIST's zero trust architecture to AI agents: <a href="https://csrc.nist.gov/pubs/sp/800/207/final" rel="noreferrer">NIST SP 800-207</a>. The layout of the services, the rooms and every line of code here are ours; the moves are theirs.</p>
+  <p>The source is <a href="https://github.com/parker-brown-family/airlock" rel="noreferrer">parker-brown-family/airlock</a>, under the Apache-2.0 licence. Every room is also a test in that repository, so what the stage shows and what the tests prove cannot drift apart. The data is fake: the token the rooms try to steal is a random string made when the box was installed, and it opens nothing.</p>
+</section>
+<p class="foot">Built by Brown Family Sports. Fonts: Federo, IBM Plex Sans and JetBrains Mono, under the SIL Open Font License. Wallpapers from the Deep Quiet theme by Parker Brown, MIT.</p>
+</main>

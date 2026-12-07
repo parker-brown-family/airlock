@@ -1,0 +1,16 @@
+// Before first paint: the theme's colours on :root, light or dark, so nobody sees a flash of the wrong one.
+// The five palettes are Halo's (halo-site/themes.py), from five Omarchy themes; the look is remembered per device.
+window.AIRLOCK = { themes: [{"id":"deep-quiet","label":"Deep Quiet","dark":{"bg":"#222A24","bg2":"#2D362E","bg0":"#18201B","fg":"#DDD7C1","fg2":"#B3B39E","fgb":"#EEE8D4","acc":"#A1C57F","bar":"#B99A70","gel":"#2F9AA0","gelink":"#061416","glow":"#6E553C","glow2":"#3D2C1E"},"light":{"bg":"#EDE6D5","bg2":"#F7F1E2","bg0":"#E2D9C4","fg":"#26302A","fg2":"#4F5A4F","fgb":"#121A15","acc":"#0C6068","bar":"#7A5B3C","gel":"#2F9AA0","gelink":"#061416","glow":"#8A6B4C","glow2":"#B79C7C"}},{"id":"praus","label":"Praus","dark":{"bg":"#000000","bg2":"#151915","bg0":"#040504","fg":"#D4D0BF","fg2":"#A09C8B","fgb":"#EFE8D6","acc":"#AAB886","bar":"#CDA369","gel":"#86917B","gelink":"#050604","glow":"#5C4A2C","glow2":"#2A2216"},"light":{"bg":"#EAE6D8","bg2":"#F6F2E6","bg0":"#DDD8C6","fg":"#24261F","fg2":"#54564A","fgb":"#0E0F0B","acc":"#4A5836","bar":"#7D6428","gel":"#86917B","gelink":"#050604","glow":"#A88F5C","glow2":"#CDBE9A"}},{"id":"retro-82","label":"Retro 82","dark":{"bg":"#05182E","bg2":"#0A2540","bg0":"#020C17","fg":"#F6DCAC","fg2":"#A7C9C6","fgb":"#FFF0CE","acc":"#FAA968","bar":"#F85525","gel":"#FAA968","gelink":"#05182E","glow":"#0F5A66","glow2":"#134E5A"},"light":{"bg":"#F3E3C2","bg2":"#FCF1D8","bg0":"#E7D3A9","fg":"#0B2440","fg2":"#2C5563","fgb":"#05182E","acc":"#0B5F6B","bar":"#B0400F","gel":"#FAA968","gelink":"#05182E","glow":"#3F8F8A","glow2":"#8CBFB8"}},{"id":"terminal-delight","label":"Terminal Delight","dark":{"bg":"#030708","bg2":"#0C1823","bg0":"#010304","fg":"#C3CBBB","fg2":"#999DA0","fgb":"#E8EBEA","acc":"#67F454","bar":"#E5AA0D","gel":"#44B064","gelink":"#02050A","glow":"#14502E","glow2":"#14262C"},"light":{"bg":"#E6ECE3","bg2":"#F5F8F2","bg0":"#D6DFD2","fg":"#14231A","fg2":"#46574C","fgb":"#06100A","acc":"#146127","bar":"#7C5800","gel":"#44B064","gelink":"#02050A","glow":"#6FBF86","glow2":"#B4D8BF"}},{"id":"matte-black","label":"Matte Black","dark":{"bg":"#121212","bg2":"#1E1E1E","bg0":"#090909","fg":"#C9C9C9","fg2":"#A0A0A3","fgb":"#EAEAEA","acc":"#F59E0B","bar":"#FFC107","gel":"#E68E0D","gelink":"#0D0D0D","glow":"#5A3A0C","glow2":"#2A2A2A"},"light":{"bg":"#E6E6E6","bg2":"#F6F6F6","bg0":"#D8D8D8","fg":"#222222","fg2":"#525252","fgb":"#0D0D0D","acc":"#7E4B00","bar":"#8F5A00","gel":"#E68E0D","gelink":"#0D0D0D","glow":"#C99A52","glow2":"#D8C6A6"}}], walls: [["brush", "Brush & Quiet"], ["elk", "High Country"], ["robot", "Silent Work"]] };
+(function (A) {
+  var S = { theme: 'deep-quiet', mode: 'system', wall: 'flow' };
+  try { Object.assign(S, JSON.parse(localStorage.getItem('airlock-look')) || {}); } catch (x) {}
+  A.S = S;
+  var m = matchMedia('(prefers-color-scheme: dark)'), R = document.documentElement;
+  A.paint = function () {
+    var t = A.themes.find(function (t) { return t.id === S.theme; }) || A.themes[0];
+    var k = S.mode === 'system' ? (m.matches ? 'dark' : 'light') : S.mode, p = t[k];
+    R.dataset.mode = k; R.dataset.theme = t.id;
+    Object.keys(p).forEach(function (x) { R.style.setProperty('--' + x, p[x]); });
+  };
+  A.paint();
+})(window.AIRLOCK);

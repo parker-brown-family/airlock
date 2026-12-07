@@ -1,0 +1,22 @@
+{
+  "name": "airlock-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Airlock's stage: the visitor-facing site and its small server.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=26" },
+  "scripts": {
+    "start": "node server.ts",
+    "mock": "node dev/mock.mjs",
+    "dev": "node dev/both.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.0",
+    "hono": "^4.13.0"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

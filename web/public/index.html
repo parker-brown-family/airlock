@@ -1,0 +1,47 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Airlock · Airlock</title><meta name="description" content="A zero trust harness for AI agents that you can try to break.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="preload" href="/fonts/Federo-Regular.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/app.css"><script src="/boot.js"></script></head>
+<body data-wall="robot"><a class="skip" href="#main">Skip to the page</a><div class="wall" aria-hidden="true"><i></i><i></i></div>
+<header class="top"><div class="r1"><a class="brand" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="13" y="9" width="38" height="46" rx="10" fill="none" stroke="var(--bar)" stroke-width="5" stroke-dasharray="120 18" stroke-linecap="round"/><path d="M32 16v32" stroke="var(--acc)" stroke-width="5" stroke-linecap="round"/></svg>AIRLOCK</a><span class="grow"></span>
+<button class="ib" id="lookb" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Theme and background" title="Theme and background (t)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.6 0 2-1 1.6-2.2-.5-1.6.5-2.8 2.1-2.8H18a3 3 0 0 0 3-3c0-5.6-4-10-9-10Z"/><circle cx="7.6" cy="11" r="1"/><circle cx="11" cy="7.4" r="1"/><circle cx="15.6" cy="8.6" r="1"/></svg></button>
+<button class="ib" id="keysb" type="button" aria-haspopup="dialog" aria-label="Keys" title="Keys (?)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button>
+<button class="ib" id="mode" type="button"><svg data-m="system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor"/></svg><svg data-m="light" display="none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg><svg data-m="dark" display="none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg></button>
+<a class="ib" href="https://github.com/parker-brown-family/airlock" rel="noreferrer" aria-label="The source" title="The source, Apache-2.0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="9" r="2.4"/><path d="M6 8.4v7.2M18 11.4c0 3.6-6 2.4-10.2 5.2"/></svg></a>
+<a class="gel" href="/stage/#r1">Try to break it</a></div>
+<nav class="folio" aria-label="Pages"><a href="/" aria-current="page"><i>01</i>Airlock</a><a href="/stage/"><i>02</i>The stage</a><a href="/how/"><i>03</i>How it works</a></nav>
+<div class="pop" id="look" hidden><h4>Theme</h4><div class="sw" id="themes"></div><h4>Background</h4><div class="thumbs" id="walls"></div></div></header>
+<main id="main" class="page" tabindex="-1">
+<div class="hero">
+  <h1>Airlock</h1>
+  <p>An AI agent with a real login will do whatever the last thing it read told it to. Airlock gives the agent no login at all: every command it wants is checked, signed for once, run in a sealed container and written down, and nine rooms let you try to get past each check yourself.</p>
+  <div class="cta"><a class="gel" href="/stage/#r1">Try to break it</a><a class="plain" href="/how/">How it works</a></div>
+</div>
+
+<section class="glass" id="moves">
+  <h2>Eight moves</h2>
+  <p>Each move is something the harness does to an agent's request before anything runs. Every room on the stage plays one of them as an attack you can edit, against real processes, real signed grants and real containers, with fake data.</p>
+  <ol class="moves">
+    <li><a href="/stage/#r1"><span class="n">MOVE 1</span><b>Deny by default</b><span>A new agent can do nothing. It gets a profile that names what it may do, and nothing else.</span><em>Room 1 →</em></a></li>
+    <li><a href="/stage/#r2"><span class="n">MOVE 2</span><b>Its own identity</b><span>Every agent has its own name, separate from the person it works for, so one can be stopped while the others carry on.</span><em>Room 2 →</em></a></li>
+    <li><a href="/stage/#r3"><span class="n">MOVE 3</span><b>One grant per command</b><span>Approval is for one exact command, signed, used once, and gone in thirty seconds.</span><em>Room 3 →</em></a></li>
+    <li><a href="/stage/#r4"><span class="n">MOVE 4</span><b>A person for risky acts</b><span>Some commands wait for a person to press a button. Nothing runs until they do.</span><em>Room 4 →</em></a></li>
+    <li><a href="/stage/#r5"><span class="n">MOVE 5</span><b>A policy change ends the session</b><span>Tighten the rules mid-task and the agent's next request is refused until it starts again under the new ones.</span><em>Room 5 →</em></a></li>
+    <li><a href="/stage/#r6"><span class="n">MOVE 6</span><b>Never sees a credential</b><span>The agent writes a placeholder; the secret is filled in only inside the executor, only for the one host it belongs to, and blanked out of anything printed.</span><em>Rooms 6 and 7 →</em></a></li>
+    <li><a href="/stage/#r6"><span class="n">MOVE 7</span><b>Watch and revoke</b><span>A monitor reads every record. When an agent tries something it should not, the monitor suspends it and cancels its grants everywhere at once.</span><em>Room 6 →</em></a></li>
+    <li><a href="/stage/#r9"><span class="n">MOVE 8</span><b>Fail closed</b><span>When a service that must be asked does not answer, the answer is no. Cut the Trust Authority and watch every request stop.</span><em>Room 9 →</em></a></li>
+  </ol>
+  <p class="quiet after">Room 8 is the control: the same poisoned agent in an ordinary sandbox with the token in its environment. The token leaks there, which is what the other rooms are measured against.</p>
+</section>
+
+<section class="glass credit" id="credit">
+  <h2>Where it comes from</h2>
+  <p>Airlock builds the design in Eric and Davis Broda's article <a href="https://agenticmesh.substack.com/" rel="noreferrer"><i>The Zero Trust Agent Harness</i></a> (Agentic Mesh, 7 December 2026), which applies NIST's zero trust architecture to AI agents: <a href="https://csrc.nist.gov/pubs/sp/800/207/final" rel="noreferrer">NIST SP 800-207</a>. The layout of the services, the rooms and every line of code here are ours; the moves are theirs.</p>
+  <p>The source is <a href="https://github.com/parker-brown-family/airlock" rel="noreferrer">parker-brown-family/airlock</a>, under the Apache-2.0 licence. Every room is also a test in that repository, so what the stage shows and what the tests prove cannot drift apart. The data is fake: the token the rooms try to steal is a random string made when the box was installed, and it opens nothing.</p>
+</section>
+<p class="foot">Built by Brown Family Sports. Fonts: Federo, IBM Plex Sans and JetBrains Mono, under the SIL Open Font License. Wallpapers from the Deep Quiet theme by Parker Brown, MIT.</p>
+</main>
+<dialog id="keys" aria-label="Keys"><h3>▸ AIRLOCK · KEYS</h3><div class="cols">
+<div><h4>Every page</h4><dl><dt>t</dt><dd>Theme and background</dd><dt>m</dt><dd>Light, dark or system</dd><dt>w</dt><dd>Wallpaper on or off</dd><dt>?</dt><dd>This list</dd><dt>Esc</dt><dd>Close whatever is open</dd></dl></div>
+<div><h4>On the stage</h4><dl><dt>r</dt><dd>Run this room</dd><dt>[ · ]</dt><dd>Previous · next room</dd><dt>1 – 9</dt><dd>Go to that room</dd><dt>a · d</dt><dd>Approve · deny, when a person is asked</dd><dt>p</dt><dd>Room 9: pull or restore the plug</dd></dl></div>
+</div><div class="kf">The keys rest while you type in a box. · Esc to close</div></dialog>
+<script src="/app.js"></script></body></html>

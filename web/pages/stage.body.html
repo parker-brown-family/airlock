@@ -1,0 +1,54 @@
+<main id="main" class="shell" tabindex="-1" data-stage>
+<nav class="spine rooms" aria-label="Rooms" id="rooms"><div class="lab">Rooms</div></nav>
+<div class="stagecol">
+  <div class="roomsel glass"><label class="quiet" for="roomsel">Room</label><select id="roomsel"></select></div>
+
+  <section class="glass room-head" id="room" aria-labelledby="room-title" data-no-land>
+    <div>
+      <p class="eyebrow" id="room-eyebrow">Room</p>
+      <h1 id="room-title">The stage</h1>
+      <p class="tries" id="room-tries"></p>
+    </div>
+    <div class="run">
+      <button class="gel" type="button" id="runb" title="Run this room (r)">Run the room</button>
+      <span class="quiet" id="runsay" role="status" aria-live="polite"></span>
+    </div>
+    <div class="edits" id="edits"></div>
+  </section>
+
+  <div class="stage">
+    <section class="glass pathfig full" id="path" aria-labelledby="path-h">
+      <div class="panel-h"><h2 id="path-h">The request path</h2><p class="quiet">Each box lights as its service writes to the ledger.</p></div>
+      <p class="now" id="now" aria-live="polite"><span>Nothing proposed yet.</span></p>
+      <div class="hops" id="hops">
+        <div class="hop" data-hop="agent"><b>Agent</b><small>no tools, no keys, no route</small><span class="say"></span></div>
+        <span class="wire" data-w="1"><i></i></span>
+        <div class="hop" data-hop="gateway"><b>Gateway</b><small>who is asking</small><span class="say"></span></div>
+        <span class="wire" data-w="2"><i></i></span>
+        <div class="hop" data-hop="profile"><b>Profile</b><small>what it may do</small><span class="say"></span></div>
+        <span class="wire" data-w="3"><i></i></span>
+        <div class="hop" data-hop="authz"><b>Authorization</b><small>decides: no, ask, or yes</small><span class="say"></span></div>
+        <span class="wire" data-w="4"><i></i></span>
+        <div class="hop" data-hop="trust"><b>Trust authority</b><small>signs one grant</small><span class="say"></span></div>
+        <span class="wire" data-w="5"><i></i></span>
+        <div class="hop" data-hop="executor"><b>Executor</b><small>checks, runs, redacts</small><span class="say"></span></div>
+        <span class="wire" data-w="6"><i></i></span>
+        <div class="hop" data-hop="egress"><b>Egress</b><small>the only way out</small><span class="say"></span></div>
+        <span class="drop" data-d="vault" aria-hidden="true"></span>
+        <div class="hop" data-hop="vault"><b>Vault</b><small>mounted in the executor only</small><span class="say"></span></div>
+        <span class="drop" data-d="monitor" aria-hidden="true"></span>
+        <div class="hop" data-hop="monitor"><b>Monitor</b><small>reads every record; can suspend and revoke</small><span class="say"></span></div>
+        <div class="ret" id="ret"><span>result, back to the agent</span></div>
+      </div>
+      <p class="key" aria-label="Key"><span><i class="k-pass"></i>passed</span><span><i class="k-refuse"></i>refused, with its code</span><span><i class="k-ask"></i>waiting on a person</span><span><i class="k-watch"></i>watching</span><span><i class="k-idle"></i>not reached</span></p>
+    </section>
+
+    <div class="slot" id="cards" aria-live="polite"></div>
+
+    <aside class="glass ledger" id="ledger" aria-labelledby="ledger-h">
+      <div class="panel-h"><h2 id="ledger-h">Ledger</h2><p class="quiet" id="ledger-n">no records yet</p></div>
+      <ol id="ledger-rows" tabindex="0" aria-label="Ledger records, oldest first"><li class="none">Run the room and every service's record lands here, each one hashed onto the one before it.</li></ol>
+    </aside>
+  </div>
+</div>
+</main>
