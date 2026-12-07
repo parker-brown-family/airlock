@@ -32,6 +32,8 @@ export interface SandboxRun {
   /** a Unix socket path egress listens on for this container; null for no route out at all */
   egress: string | null
   limits?: Partial<SandboxLimits>
+  /** bytes for the command's stdin (file.write's body); none means stdin is closed */
+  stdin?: string | null
 }
 export interface SandboxResult {
   exitCode: number; stdout: string; stderr: string; ms: number; timedOut: boolean; waitedMs: number
@@ -102,7 +104,8 @@ export async function runInSandbox(run: SandboxRun): Promise<SandboxResult> {
       return { pidsRefused: num(pe, 'max'), oomKills: num(me, 'oom_kill') }
     }
     return await new Promise<SandboxResult>((resolveRun) => {
-      const child = spawn(full[0], full.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(full[0], full.slice(1), { stdio: [run.stdin == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
+      if (run.stdin != null) { child.stdin!.on('error', () => {}); child.stdin!.end(run.stdin) }
       let out = '', err = '', timedOut = false
       child.stdout.on('data', (c) => { if (out.length < MAX_OUT) out += c })
       child.stderr.on('data', (c) => { if (err.length < MAX_OUT) err += c })

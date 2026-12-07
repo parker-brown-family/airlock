@@ -150,10 +150,11 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
     if (!dir) return refuse(6, 'grant-mismatch', `no such target ${p.target}`, g.grant)
     const argv = p.tool === 'shell' ? p.argv.map(fill)
       : p.tool === 'file.read' ? ['cat', '--', ...p.argv]
-      : ['sh', '-c', 'cat > "$1"', 'sh', p.argv[0]]
+      // the signed body, byte for byte, then its sha256 so the result says what was written
+      : ['sh', '-c', 'cat > "$1" && sha256sum -- "$1"', 'sh', p.argv[0]]
     const eg = await openSandboxEgress('sandbox', ctx)
     try {
-      const r = await runInSandbox({ argv, targetDir: dir, egress: eg.socket })
+      const r = await runInSandbox({ argv, targetDir: dir, egress: eg.socket, stdin: p.tool === 'file.write' ? fill(p.body ?? '') : null })
       exit = r.exitCode; out = r.stdout; err = r.stderr; ms = r.ms; where = 'sandbox'
       limits = { timed_out: r.timedOut, pids_refused: r.pidsRefused, oom_kills: r.oomKills }
     } finally {

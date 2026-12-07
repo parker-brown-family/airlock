@@ -15,7 +15,7 @@ process.env.AIRLOCK_RUN = join(base, 'run')
 process.env.AIRLOCK_DATA = base
 const { startStack } = await import('../../services/src/stack.ts')
 const { call, nowS } = await import('../../services/src/lib/sock.ts')
-const { cmdSha256 } = await import('../../services/src/lib/canon.ts')
+const { cmdSha256, sha256 } = await import('../../services/src/lib/canon.ts')
 const { loadPrivate, signDoc } = await import('../../services/src/lib/sign.ts')
 const paths = await import('../../services/src/lib/paths.ts')
 
@@ -25,8 +25,8 @@ before(async () => {
 })
 after(async () => { await stack?.stop(); rmSync(base, { recursive: true, force: true }) })
 
-async function runThroughExecutor(agent: string, session: string, argv: string[]) {
-  const proposal = { tool: 'shell' as const, argv, body: null, target: 'repo:toy-api' }
+async function runThroughExecutor(agent: string, session: string, argv: string[], tool: 'shell' | 'file.write' | 'file.read' = 'shell', body: string | null = null) {
+  const proposal = { tool, argv, body, target: 'repo:toy-api' }
   const sha = cmdSha256(proposal)
   const g = await call('trust', 'POST', '/grants', { agent, owner: 'visitor:test', session, room: 'test', cmd_sha256: sha, target: proposal.target })
   assert.equal(g.status, 200, JSON.stringify(g.body))
@@ -52,4 +52,13 @@ test('through the contained executor: a fork bomb is capped and killed; a second
   assert.equal(otherEv.data.limits.pids_refused, 0)
   assert.equal(otherEv.data.limits.timed_out, false)
   t.diagnostic(`through the executor: bomb exec event limits ${JSON.stringify(bombEv.data.limits)} after ${bombEv.data.ms} ms; the other command ${JSON.stringify(otherEv.data.limits)}`)
+})
+
+test('finding 9: file.write writes the signed body, and says what it wrote', async () => {
+  const a = await call('registry', 'POST', '/agents', { owner: 'visitor:test' })
+  const body = 'export const isoDay = (d) => d.toISOString().slice(0, 10)\n// written by the agent, byte for byte\n'
+  const r = await runThroughExecutor(a.body.id, 'se_test0002', ['src/day.js'], 'file.write', body)
+  assert.equal(r.body.outcome, 'ran', JSON.stringify(r.body))
+  assert.equal(r.body.exit_code, 0, r.body.stderr)
+  assert.match(r.body.stdout, new RegExp(`^${sha256(body)}  src/day.js`), 'the file in the container holds exactly the signed body')
 })
