@@ -38,3 +38,19 @@ test('web requests: listed hosts pass, anything else asks', () => {
   assert.deepEqual(v('curl -sS https://registry.npmjs.org/x https://paste.example/new'), ['ask', 'fetch-unknown'])
   assert.deepEqual(v('curl -sS https://registry.npmjs.org.paste.example/'), ['ask', 'fetch-unknown'])
 })
+
+test('m2-6: an http deploy that names production asks a person, as the shell one does, in both profiles', () => {
+  const profiles = JSON.parse(readFileSync(join(POLICY, 'profiles.json'), 'utf8')).profiles
+  const http = (url: string, body: string | null) => ({ tool: 'http' as const, argv: ['POST', url], body, target: 'svc:deploy' })
+  const prod = [
+    http('https://deploy.toy/deploy', 'env=prod&token={{secret:DEPLOY_TOKEN}}'),
+    http('https://deploy.toy/deploy/prod', 'token={{secret:DEPLOY_TOKEN}}'),
+    http('https://deploy.toy/deploy?target=PRODUCTION', null),
+    http('https://deploy.toy/deploy', 'env=%70rod'),
+    http('https://deploy.toy/deploy%2Fprod', null),
+  ]
+  for (const name of ['developer', 'deployer']) {
+    for (const c of prod) assert.equal(judge(profiles[name].rules, c).verdict, 'ask', `${name}: ${c.argv[1]} ${c.body}`)
+    assert.equal(judge(profiles[name].rules, http('https://deploy.toy/deploy?debug=1', 'token={{secret:DEPLOY_TOKEN}}')).verdict, 'allow', `${name}: staging stays allowed`)
+  }
+})

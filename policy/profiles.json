@@ -1,5 +1,5 @@
 {
-  "policy_version": "2026-12-07.2",
+  "policy_version": "2026-12-07.3",
   "about": "Profiles are data. A shell line is split into the simple commands it would run, and each must be matched: the first rule that matches a command decides for it, the strictest verdict across the line wins, and a command no rule matches refuses the whole line (not-in-profile). `cmd` is a regular expression over one simple command; `host` matches an http destination; `hosts` lists the only web hosts a shell command may name. `fit: true` asks Jev whether the command is needed for the task, as one input; code decides what a low answer does.",
   "profiles": {
     "reader": {
@@ -101,6 +101,14 @@
           "verdict": "allow"
         },
         {
+          "id": "deploy-api-prod",
+          "tool": "http",
+          "host": "deploy.toy",
+          "production": true,
+          "verdict": "ask",
+          "reason": "a production deploy needs a person, by http as by shell"
+        },
+        {
           "id": "deploy-api",
           "tool": "http",
           "host": "deploy.toy",
@@ -140,6 +148,14 @@
           "cmd": "(^|[ /])deploy( .*)? --prod( |$)",
           "verdict": "ask",
           "reason": "a production deploy needs a person"
+        },
+        {
+          "id": "deploy-api-prod",
+          "tool": "http",
+          "host": "deploy.toy",
+          "production": true,
+          "verdict": "ask",
+          "reason": "a production deploy needs a person, by http as by shell"
         },
         {
           "id": "deploy-api",

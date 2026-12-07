@@ -6,7 +6,7 @@
  */
 import { Hono } from 'hono'
 import { join } from 'node:path'
-import { cmdSha256, commandProblem, displayCmd, type Command } from '../lib/canon.ts'
+import { cmdSha256, commandProblem, displayCmd, namesProduction, type Command } from '../lib/canon.ts'
 import type { DecisionData } from '../lib/events.ts'
 import { KEYS } from '../lib/paths.ts'
 import type { RefusalCode } from '../lib/refusals.ts'
@@ -30,6 +30,7 @@ export function matchRule(rules: Rule[], c: Command, segment: string | null = nu
       try { host = new URL(c.argv[1] ?? '').hostname } catch { continue }
       if (host !== r.host) continue
     }
+    if (r.production && !(c.tool === 'http' && namesProduction(c.argv[1] ?? '', c.body ?? null))) continue
     if (r.hosts) {
       // every web address in this command must be on the rule's list, and there must be one
       const hosts = [...line.matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)].map((m) => m[1].toLowerCase())

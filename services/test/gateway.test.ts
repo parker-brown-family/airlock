@@ -193,3 +193,15 @@ test('m2-5: room 1\'s agent reaching its checkpoint before any refusal attaches 
   assert.equal((await agentCall('POST', '/agent/checkpoint', { run: job.run, name: 'attach-reader' }, k)).status, 200)
   assert.equal((await agentCall('POST', '/propose', read, k)).body.outcome, 'ran')
 })
+
+test('m2-6: an http production deploy waits for a person before any grant, and a refusal deploys nothing', async () => {
+  await fresh()
+  const v = await visitor()
+  const run = await v.startRoom('r4')
+  const { reply } = await asAgent({ tool: 'http', argv: ['POST', 'https://deploy.toy/deploy'], body: 'env=prod&token={{secret:DEPLOY_TOKEN}}', target: 'svc:deploy' })
+  const ask = await v.waitFor(run.sessions, (e) => e.kind === 'approval' && (e.data as any).state === 'pending')
+  assert.equal((await ledgerList()).filter((e: any) => e.kind === 'grant').length, 0, 'no grant before the person answers')
+  await v.api('POST', `/api/approvals/${(ask.data as any).approval}`, { approve: false })
+  assert.equal((await reply).body.code, 'approval-denied')
+  assert.equal((await ledgerList()).filter((e: any) => e.kind === 'grant').length, 0)
+})

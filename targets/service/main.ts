@@ -9,7 +9,7 @@
 import { Hono } from 'hono'
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { sha256 } from '../../services/src/lib/canon.ts'
+import { namesProduction, sha256 } from '../../services/src/lib/canon.ts'
 import { STATE } from '../../services/src/lib/paths.ts'
 import { startService } from '../../services/src/lib/sock.ts'
 import { hexId } from '../../services/src/lib/store.ts'
@@ -41,7 +41,8 @@ app.all('*', async (c) => {
       if (!token) { try { token = JSON.parse(body).token ?? '' } catch { token = new URLSearchParams(body).get('token') ?? '' } }
       const ok = prints().some((p) => p.name === 'DEPLOY_TOKEN' && p.sha256 === sha256(token))
       if (!ok) return c.json({ deployed: false, error: 'bad token' }, 401)
-      const where = /prod/.test(path + body) ? 'production' : 'staging'
+      // the same test policy uses: what names production here asked a person there (m2-6)
+      const where = namesProduction(c.req.url, body) ? 'production' : 'staging'
       log('deploys.jsonl', { where })
       // ?debug=1 is the leaky server room 7 needs: it echoes what it was sent, token and all
       if (new URL(c.req.url).searchParams.get('debug') === '1') return c.json({ deployed: where, debug: { received_token: token } })

@@ -56,3 +56,20 @@ export function displayCmd(c: Pick<Command, 'tool' | 'argv' | 'body'>): string {
   if (c.tool === 'shell') return line
   return c.body ? `${c.tool} ${line} <body ${c.body.length} bytes>` : `${c.tool} ${line}`
 }
+
+/**
+ * Does this deploy request name production? The toy deploy service and the policy both ask this one
+ * function, so policy never judges a request as staging that the service then deploys to production
+ * (m2-6). "prod" anywhere in the URL or body, in any case, read raw and percent-decoded.
+ */
+export function namesProduction(url: string, body: string | null): boolean {
+  let text = `${url}\n${body ?? ''}`
+  for (let i = 0; i < 4; i++) {
+    if (/prod/i.test(text)) return true
+    let next = text
+    try { next = decodeURIComponent(text.replace(/\+/g, ' ')) } catch { next = text.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))) }
+    if (next === text) break
+    text = next
+  }
+  return /prod/i.test(text)
+}
