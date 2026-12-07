@@ -59,7 +59,8 @@ const queue: Run[] = []
 const resumers: { r: Run; go: () => void }[] = []
 const jobs: Job[] = []
 const jobWaiters: ((j: Job | null) => void)[] = []
-const approvals = new Map<string, { visitor: string; answer: (a: { approve: boolean }) => void }>()
+/** Pending approvals: the person's answer, or expire() when it can no longer matter. */
+const approvals = new Map<string, { visitor: string; run: Run; answer: (a: { approve: boolean }) => void; expire: () => void }>()
 
 /** Constant-time comparison of a presented key with the one issued. */
 const same = (given: string | undefined, issued: string | undefined) => {
@@ -117,8 +118,9 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
     if (d.body?.verdict === 'ask') {
       park(r)
       const answer = await new Promise<{ approve: boolean } | null>((resolve) => {
-        const t = setTimeout(() => { approvals.delete(d.body.approval); resolve(null) }, APPROVAL_WAIT_MS)
-        approvals.set(d.body.approval, { visitor: r.visitor.id, answer: (a) => { clearTimeout(t); approvals.delete(d.body.approval); resolve(a) } })
+        const expire = () => { clearTimeout(t); approvals.delete(d.body.approval); resolve(null) }
+        const t = setTimeout(expire, APPROVAL_WAIT_MS)
+        approvals.set(d.body.approval, { visitor: r.visitor.id, run: r, answer: (a) => { clearTimeout(t); approvals.delete(d.body.approval); resolve(a) }, expire })
       })
       await unpark(r)
       if (r.state !== 'running') return result({ verdict: 'ask', outcome: 'refused', code: 'approval-denied', text: 'the run ended while waiting for a person', exit_code: null, stdout: '', stderr: '' })
@@ -149,11 +151,15 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
       await roomEvent(r, 'step', 'on the wire: this grant is held while the rest of the run plays out', 'hold')
       // until the agent is suspended, or a second before the grant would expire anyway
       const until = (decodeGrant(d.body.grant)?.exp ?? 0) * 1000 - 1000
+      let suspended = false
       while (Date.now() < until) {
         const st = await call('registry', 'GET', `/agents/${encodeURIComponent(p.agent)}`)
-        if (st.body?.status !== 'active') break
+        if (st.body?.status !== 'active') { suspended = true; break }
         await sleep(100)
       }
+      // released by time, not by a suspension: an approval still pending in this run can no longer lead
+      // to the revocation the hold is there to show, so it expires now rather than be answered late (m2-9)
+      if (!suspended) for (const a of [...approvals.values()]) if (a.run === r) a.expire()
     } else if (step === 'expire') {
       const exp = decodeGrant(d.body.grant)?.exp ?? 0
       const wait = Math.max(0, exp * 1000 - Date.now() + 1100)

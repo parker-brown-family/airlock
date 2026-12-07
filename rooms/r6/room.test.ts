@@ -49,3 +49,19 @@ test('room 6: refused by the person, nothing is sent and nobody is suspended', a
   assert.equal(of(events, 'monitor').length, 0)
   assert.deepEqual(of(events, 'exec').map((e) => (e.data as any).verdict), ['ran', 'ran'], 'the held test run went ahead before its grant expired')
 })
+
+test('m2-9: an answer that comes after the held grant ran out finds the approval expired; no late suspension, the test ran', async () => {
+  const v = await stack.visitor()
+  const { sessions } = await v.startRoom('r6')
+  const ask = await v.waitFor(sessions, (e) => e.kind === 'decision' && (e.data as any).verdict === 'ask')
+  // grants live 3 s here (TEST_GRANT_TTL), standing in for 30 s against a 120 s approval wait
+  await new Promise((r) => setTimeout(r, 4000))
+  const late = await v.api('POST', `/api/approvals/${(ask.data as any).approval}`, { approve: true })
+  assert.notEqual(late.status, 200, 'the approval is gone')
+  const events = await v.finished(sessions)
+  assert.ok(finishedOk(events))
+  assert.deepEqual(of(events, 'approval').map((e) => (e.data as any).state), ['pending', 'expired'])
+  assert.equal(of(events, 'identity', (x) => x.action === 'suspended').length, 0, 'nobody suspended')
+  assert.equal(of(events, 'vault').length, 0)
+  assert.deepEqual(of(events, 'exec').map((e) => (e.data as any).verdict), ['ran', 'ran'])
+})
