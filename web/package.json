@@ -5,7 +5,9 @@
   "description": "Airlock's stage: the visitor-facing site and its small server.",
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=26" },
+  "engines": {
+    "node": ">=26"
+  },
   "scripts": {
     "start": "node server.ts",
     "mock": "node dev/mock.mjs",
@@ -17,6 +19,7 @@
     "hono": "^4.13.0"
   },
   "devDependencies": {
+    "axe-core": "^4.14.1",
     "playwright": "1.65.2"
   }
 }

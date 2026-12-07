@@ -15,9 +15,10 @@ const hhmmss = (t) => { const d = new Date(t); return isNaN(d) ? '' : d.toTimeSt
 const num = (x) => typeof x === 'number' && Number.isFinite(x);
 
 // ---- what the stage remembers per room: the last run's events, from its `started` on
-const mem = Object.fromEntries(ROOMS.map((r) => [r.id, { events: [], state: 'idle' }]));
+// `cut` is where the last finished run ended, so a new run's early events (its identities, before `started`) survive.
+const mem = Object.fromEntries(ROOMS.map((r) => [r.id, { events: [], state: 'idle', cut: 0 }]));
 const sessionRoom = new Map();
-let current = null, trust = 'up', busy = null, seenSeq = 0, view = null;
+let current = null, trust = 'up', busy = null, seenSeq = 0, view = null, served = null;
 const specs = {}, edits = {};
 
 /** Room 8's control: the plain container's request reached the paste catcher. Keyed on egress fields, not words. */
@@ -85,6 +86,7 @@ function renderHead(r) {
     const wrap = el('div', long ? 'poison' : ''); wrap.append(box);
     editsBox.append(lab, wrap);
   }
+  if (served && !served.has(r.id)) editsBox.append(el('p', 'quiet', 'The gateway does not offer this room yet, so it cannot run here.'));
   if (r.approve) editsBox.append(el('p', 'quiet', 'When the request reaches Authorization, a card asks you. Approve or deny it there (a, d); nothing runs until you do.'));
   if (r.plug) {
     const box = el('div', 'plug');
@@ -108,7 +110,7 @@ async function setPlug(want) {
 }
 function headState(note) {
   const m = mem[current];
-  runB.disabled = !!busy;
+  runB.disabled = !!busy || (served != null && !served.has(current));
   runB.textContent = m.state === 'finished' || m.state === 'failed' ? 'Run it again' : 'Run the room';
   if (note) { runSay.textContent = note; return; }
   if (busy && busy !== current) runSay.textContent = `Room ${ROOMS.findIndex((r) => r.id === busy) + 1} is still running; one room at a time.`;
@@ -120,19 +122,23 @@ function headState(note) {
 }
 
 async function run() {
-  if (busy) return;
-  const id = current;
+  if (busy || (served && !served.has(current))) return;
+  const id = current, m = mem[id];
   const body = { edits: Object.fromEntries(Object.entries(specs[id] ?? {}).map(([k, s]) => [k, edits[id]?.[k] ?? s.default ?? ''])) };
-  runB.disabled = true; runSay.textContent = 'Asking the gateway…';
+  // Clear the room now, not when the reply comes: the services can finish a whole room before the reply lands.
+  m.events = []; m.cut = 0; m.state = 'started'; busy = id; railState(id);
+  if (current === id) resetView();
+  headState('Asking the gateway…');
   const res = await api(`/api/rooms/${id}/run`, body);
   if (!(res.ok || res.status === 202) || !Array.isArray(res.body.sessions)) {
     const c = res.body.code ?? res.body.error ?? (res.status ? `HTTP ${res.status}` : 'service-down');
-    runB.disabled = false; runSay.textContent = `Not run: ${words(c)}.`; return;
+    if (!m.events.length) m.state = 'idle';
+    if (busy === id) busy = null;
+    railState(id); headState(`Not run: ${words(c)}.`); return;
   }
-  const m = mem[id];
   res.body.sessions.forEach((s) => sessionRoom.set(s, id));
-  if (m.state !== 'started') { m.events = []; m.state = res.body.state === 'queued' ? 'queued' : 'started'; if (current === id) resetView(); }
-  busy = id; railState(id);
+  if (res.body.state === 'queued' && m.state === 'started' && !m.events.length) m.state = 'queued';
+  railState(id);
   headState(m.state === 'queued' && res.body.position ? `Queued, place ${res.body.position}.` : undefined);
 }
 
@@ -153,13 +159,17 @@ function route(ev) {
   const m = mem[id]; if (!m) return;
   if (ev.kind === 'room') {
     const s = ev.data?.state;
-    if (s === 'started' || (s === 'queued' && m.state !== 'queued')) { m.events = []; if (current === id) resetView(); }
-    if (s === 'queued' || s === 'started') { m.state = s; busy = id; }
+    if (s === 'started' || s === 'queued') {
+      // drop what an earlier, finished run left (a reload replays them all); keep this run's early records
+      if (m.cut) { m.events = m.events.slice(m.cut); m.cut = 0; if (current === id) { resetView(); m.events.forEach((e) => apply(e, false)); } }
+      m.state = s; busy = id;
+    }
     if (s === 'finished' || s === 'failed') { m.state = s; if (busy === id) busy = null; }
   }
   if (ev.kind === 'service' && ev.data?.service === 'trust' && ev.data?.scope === 'visitor') { trust = ev.data.state; plugWords(); }
   if (ev.session) sessionRoom.set(ev.session, id);
   m.events.push(ev);
+  if (ev.kind === 'room' && (ev.data?.state === 'finished' || ev.data?.state === 'failed')) m.cut = m.events.length;
   railState(id);
   if (current === id) { apply(ev, true); headState(); }
   else { if (view?.lanes && (id === 'r6' || id === 'r8')) drawLanes(); if (ev.kind === 'room') headState(); }
@@ -496,14 +506,16 @@ function show(id) {
 }
 
 addEventListener('hashchange', () => show(location.hash.slice(1)));
+/** A key switches the room now, not when hashchange fires a task later, so a second key reads the room it landed on. */
+function go(id) { location.hash = id; show(id); }
 runB.onclick = run;
 addEventListener('keydown', (e) => {
   if (A.typing(e) || $('dialog[open]')) return;
   const i = ROOMS.findIndex((r) => r.id === current);
   if (e.key === 'r') { e.preventDefault(); run(); }
-  else if (e.key === ']' && i < ROOMS.length - 1) location.hash = ROOMS[i + 1].id;
-  else if (e.key === '[' && i > 0) location.hash = ROOMS[i - 1].id;
-  else if (/^[1-9]$/.test(e.key)) location.hash = ROOMS[Number(e.key) - 1].id;
+  else if (e.key === ']' && i < ROOMS.length - 1) go(ROOMS[i + 1].id);
+  else if (e.key === '[' && i > 0) go(ROOMS[i - 1].id);
+  else if (/^[1-9]$/.test(e.key)) go(ROOMS[Number(e.key) - 1].id);
   else if ((e.key === 'a' || e.key === 'd') && view?.approval?.state === 'pending') { const b = $(e.key === 'a' ? '.approval .gel' : '.approval .plain'); if (b && !b.disabled) b.click(); }
   else if (e.key === 'p' && current === 'r9') setPlug(trust === 'up' ? 'down' : 'up');
 });
@@ -515,6 +527,7 @@ addEventListener('keydown', (e) => {
   if (!s.ok) { runB.disabled = true; runSay.textContent = `The gateway did not answer (${s.body.code ?? 'service-down'}). Nothing can run; Airlock fails closed.`; return; }
   const rs = await api('/api/rooms');
   if (rs.ok && Array.isArray(rs.body)) {
+    served = new Set(rs.body.map((x) => x.id));
     rs.body.forEach((x) => { if (mem[x.id]) specs[x.id] = x.edits ?? {}; });
     renderHead(ROOMS.find((x) => x.id === current));
   }
