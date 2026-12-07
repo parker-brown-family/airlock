@@ -58,8 +58,9 @@ test('finding 6: a grant revoked while trust waits on the registry is refused', 
 })
 
 test('finding 6: a grant that expires while trust waits on the registry is refused', async () => {
+  // grant times are whole seconds: exp = floor(issue) + 2, so only 3 s after issue is now past exp for certain
   const id = await grant()
-  const r = await whileHeld(() => call('trust', 'POST', '/check', { grant: id, agent: 'ag_t' }, { timeoutMs: 10000 }), () => new Promise((res) => setTimeout(res, 2600)))
+  const r = await whileHeld(() => call('trust', 'POST', '/check', { grant: id, agent: 'ag_t' }, { timeoutMs: 10000 }), () => new Promise((res) => setTimeout(res, 3100)))
   assert.equal(r.body.ok, false)
   assert.equal(r.body.code, 'grant-expired')
 })
