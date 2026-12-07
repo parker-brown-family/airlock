@@ -55,4 +55,4 @@ Headless Chromium only, no window. The tests check that every room runs to the e
 - Rooms 4 and 6 end one of two ways, approved or denied; `EXPECT` lists both endings.
 - A grant refused after check 4 is spent, because the executor reserves its one-time number at check 4.
 
-The look is Halo's (`~/Work/halo-site`), ported. Fonts are OFL (`public/fonts/`). The wallpapers are three Deep Quiet paintings under MIT (`public/walls/LICENSE`, `CREDITS.md`).
+The look is ported from Halo's site, another of our projects (its repository is private). Fonts are OFL (`public/fonts/`). The wallpapers are three Deep Quiet paintings under MIT (`public/walls/LICENSE`, `CREDITS.md`).

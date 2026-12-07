@@ -21,28 +21,16 @@ The test starts the mock gateway, `web/server.ts` with a random secret, and `wra
 
 ## Deploy
 
-Run this from `web/edge`, logged in to wrangler on the account that holds the brownfamilysports.com zone. `airlock.brownfamilysports.com` must have no DNS record of its own; the custom domain creates it.
+The far box's script does it (`deploy/farbox/airlock`, described in `deploy/farbox/README.md`). It makes the edge secret on the far box, keeps it in the web unit's environment file, and pipes it into the Worker without printing it:
 
 ```sh
-npm ci
-npx wrangler whoami
-npx wrangler deploy
+ssh <far box> '~/airlock/deploy/farbox/airlock edge-secret' | (cd web/edge && npx -y wrangler@4 secret put AIRLOCK_EDGE_SECRET)
 ```
 
-Until the secret is set, the deployed Worker refuses everything with 503, so the order is safe. Make one secret and give it to both sides:
+Then, from `web/edge`, logged in to wrangler on the account that holds the domain (`airlock.brownfamilysports.com` must have no DNS record of its own; the custom domain makes it):
 
 ```sh
-SECRET=$(openssl rand -hex 32)
-printf %s "$SECRET" | npx wrangler secret put AIRLOCK_EDGE_SECRET
-ssh omarchy-bfs "umask 077; mkdir -p ~/.config/airlock; printf 'AIRLOCK_EDGE_SECRET=%s\n' '$SECRET' > ~/.config/airlock/edge.env"
-unset SECRET
+npm ci && npx wrangler deploy
 ```
 
-On the far box, the web user unit reads that file (`EnvironmentFile=%h/.config/airlock/edge.env`) and is restarted. Then check both doors:
-
-```sh
-curl -sI https://airlock.brownfamilysports.com/ | grep -i strict-transport-security
-curl -s -o /dev/null -w '%{http_code}\n' https://airlock-origin.phys-see-o.app/
-```
-
-The first prints the HSTS header; the second prints 403.
+Until the secret is set the Worker refuses everything with 503, so either order is safe. Check both doors afterwards: the public address answers with a `strict-transport-security` header, and the origin hostname answers 403.

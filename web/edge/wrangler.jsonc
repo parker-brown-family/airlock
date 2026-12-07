@@ -1,6 +1,6 @@
 // Airlock's edge: a Worker on airlock.brownfamilysports.com that proxies everything to the far box's tunnel
 // hostname, adding the shared secret the origin checks. Approved as call-edge (docs/plans/airlock/airlock.calls.json).
-//   secret, set once:  npx wrangler secret put AIRLOCK_EDGE_SECRET
+//   secret: deploy/farbox/airlock edge-secret | npx wrangler secret put AIRLOCK_EDGE_SECRET (see README.md)
 //   local:             .dev.vars holds AIRLOCK_EDGE_SECRET=… (gitignored); --var AIRLOCK_ORIGIN:http://127.0.0.1:8790
 {
   "$schema": "node_modules/wrangler/config-schema.json",
