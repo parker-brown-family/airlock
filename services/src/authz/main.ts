@@ -52,9 +52,9 @@ export interface Judgement { verdict: 'allow' | 'ask' | 'deny'; rule: Rule | nul
  * an allow rule for the first command must never carry an approval-required second one.
  */
 export function judge(rules: Rule[], c: Command): Judgement {
-  const segments = c.tool === 'shell' ? splitShell(displayCmd(c)) : { commands: [null], unparsed: false }
+  const segments = c.tool === 'shell' ? splitShell(displayCmd(c)) : { commands: [null], unparsed: false, opaque: [] as string[] }
   if (segments.unparsed) return { verdict: 'deny', rule: null, rules: [], text: 'this shell line cannot be read to the end (an open quote, bracket or heredoc), so it is refused', fit: false }
-  if (!segments.commands.length) return { verdict: 'deny', rule: null, rules: [], text: 'an empty command', fit: false }
+  if (!segments.commands.length && !segments.opaque.length) return { verdict: 'deny', rule: null, rules: [], text: 'an empty command', fit: false }
   let worst: Judgement | null = null
   const ids: string[] = []
   let fit = false
@@ -64,6 +64,13 @@ export function judge(rules: Rule[], c: Command): Judgement {
     if (!ids.includes(r.id)) ids.push(r.id)
     fit ||= r.fit === true
     if (!worst || RANK[r.verdict] > RANK[worst.verdict]) worst = { verdict: r.verdict, rule: r, rules: ids, text: r.reason ?? '', fit: false }
+  }
+  // what the shell would rewrite before running cannot be judged as written: a person reads it, unless
+  // a deny rule already matches it as written (m2-2)
+  for (const raw of segments.opaque) {
+    const r = matchRule(rules, c, raw)
+    if (r?.verdict === 'deny') return { verdict: 'deny', rule: r, rules: [r.id], text: r.reason ?? '', fit: false }
+    if (!worst || RANK[worst.verdict] < RANK.ask) worst = { verdict: 'ask', rule: null, rules: ids, text: `Airlock cannot reduce \`${raw.slice(0, 120)}\` to plain words (a variable, a substitution's output, or quoting the shell rewrites), so a person reads it`, fit: false }
   }
   return { ...worst!, rules: ids, fit }
 }
