@@ -102,4 +102,4 @@ Every service writes events to the ledger (`ledger.sock`, `POST /events`). The l
 | `POST /api/rooms/r9/plug` | `{ "trust": "up" \| "down" }` cuts the Trust Authority **for this visitor's sessions only** |
 | `GET /events` | SSE, this visitor's sessions only |
 
-**No visitor action may reach another visitor.** Room 9 cuts the path from this visitor's sessions to trust; it never stops the shared process. One room run at a time per visitor; at most four containers on the box at once; the rest queue with `rate-limited` and a position.
+**No visitor action may reach another visitor.** Room 9 cuts the path from this visitor's sessions to trust; it never stops the shared process. One room run at a time per visitor; at most four runs on the box at once; the rest queue with `rate-limited` and a position. At most eight runs wait, across all visitors: past that a run request is refused with `429`, `rate-limited` and the `position` it would have had, and nothing is queued. Queue updates are `room` events in the waiting visitor's own stream only.
