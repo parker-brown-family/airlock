@@ -1,0 +1,18 @@
+// Airlock's edge: a Worker on airlock.brownfamilysports.com that proxies everything to the far box's tunnel
+// hostname, adding the shared secret the origin checks. Approved as call-edge (docs/plans/airlock/airlock.calls.json).
+//   secret, set once:  npx wrangler secret put AIRLOCK_EDGE_SECRET
+//   local:             .dev.vars holds AIRLOCK_EDGE_SECRET=… (gitignored); --var AIRLOCK_ORIGIN:http://127.0.0.1:8790
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "airlock-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "airlock.brownfamilysports.com", "custom_domain": true }],
+  "vars": { "AIRLOCK_ORIGIN": "https://airlock-origin.phys-see-o.app" },
+  // /api/* per client address: 20 requests in any 10 seconds. A visitor's stage makes a handful per room run;
+  // the event stream is /events, which is not counted. namespace_id only has to be unique within the account.
+  "ratelimits": [{ "name": "API_LIMIT", "namespace_id": "7301", "simple": { "limit": 20, "period": 10 } }],
+  "observability": { "enabled": true }
+}

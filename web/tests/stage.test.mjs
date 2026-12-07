@@ -206,6 +206,20 @@ test('nothing reads through the header when the stage is scrolled under it', { t
   }
 });
 
+test('a new visitor\'s event stream opens at once, though the gateway writes nothing until its first record', async () => {
+  // the gateway's SSE handler (and the mock's) send no headers until a record or the 15-second beat; the server opens it
+  const s = await fetch(base + '/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const cookie = s.headers.get('set-cookie').split(';')[0], t0 = Date.now(), stop = new AbortController();
+  const r = await fetch(base + '/events?since=0', { headers: { cookie }, signal: stop.signal });
+  const first = await r.body.getReader().read();
+  const ms = Date.now() - t0; stop.abort();
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /^text\/event-stream/);
+  assert.equal(new TextDecoder().decode(first.value), ': open\n\n');
+  assert.ok(ms < 1000, `opened after ${ms} ms`);
+  assert.equal((await fetch(base + '/events')).status, 401, 'an unknown visitor is still refused, as the gateway says');
+});
+
 test('public/ is built from pages/ (run node pages/build.mjs after editing a body)', () => {
   for (const p of PAGES) {
     const body = readFileSync(join(WEB, 'pages', `${p.file}.body.html`), 'utf8').trim();
