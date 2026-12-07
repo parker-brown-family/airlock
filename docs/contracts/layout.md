@@ -2,7 +2,7 @@
 
 ## Processes
 
-Every service is its own Node process (Node 26 runs TypeScript directly; no build step), started inside its own bubblewrap container by `containment/` with **no network** (`--unshare-net`) and only the mounts listed here. They talk over Unix sockets in `$AIRLOCK_RUN` (default `./run/`, on the far box `$XDG_RUNTIME_DIR/airlock`).
+Every service is its own Node process (Node 26 runs TypeScript directly; no build step), started inside its own bubblewrap container by `containment/` with **no network** (`--unshare-net`) and only the mounts listed here. They talk over Unix sockets in `$AIRLOCK_RUN` (default `./run/`, on the far box `$XDG_RUNTIME_DIR/airlock`). Each socket is in a directory of its own, `<name>/<name>.sock` (egress's stay in `egress/`), and a container gets an empty `$AIRLOCK_RUN` with only its own directories and those of the sockets its row lists under *reaches*; `containment/tests/matrix.test.ts` tries every socket from every container against this table. `visitor.sock` at the top of `$AIRLOCK_RUN` is a link to `visitor/visitor.sock`, for web.
 
 | service | socket | mounts beyond the code | reaches |
 |---|---|---|---|
@@ -13,9 +13,10 @@ Every service is its own Node process (Node 26 runs TypeScript directly; no buil
 | `trust` | `trust.sock` | its private key (ro), `state/trust/` (rw) | registry, ledger |
 | `executor` | `executor.sock` | public keys (ro), **`vault/` (ro)**, `targets/` (ro, copied per run) | trust, ledger, egress |
 | `monitor` | `monitor.sock` | none | ledger, registry, trust |
-| `gateway` | `gateway.sock` (agents only) and `visitor.sock` (the visitor API and `/events`, for `web` only) | none | registry, authz, executor, ledger |
-| `agents` | none | the room scripts (ro) | **gateway only** |
-| `egress` | one per caller: `egress/authz.sock`, `egress/executor.sock`, `egress/sandbox/<id>.sock` per command container | `policy/egress.json` (ro) | the internet, but only the hosts on its list |
+| `gateway` | `gateway.sock` (agents only) and `visitor.sock` (the visitor API and `/events`, for `web` only) | the dispatch key (ro) | registry, authz, executor, ledger |
+| `agents` | none | the room scripts (ro); the dispatch key, by value | **gateway only** |
+| `egress` | one per caller: `egress/authz.sock`, `egress/executor.sock`, `egress/sandbox/<id>.sock` per command container | `policy/egress.json` (ro) | ledger, targets (the fake hosts), and the internet, but only the hosts on its list |
+| `targets` | `targets.sock` | `state/targets/` (rw) | nothing |
 | `web` | TCP `127.0.0.1:8790` | `web/dist/` (ro) | gateway (`visitor.sock`), ledger (SSE) |
 
 Each command the executor runs gets its own fresh bubblewrap container: a copy of the target, a tmpfs home, no network but a bind of its own egress socket, a CPU-time and memory limit, a 20-second wall clock, and `--die-with-parent`.
