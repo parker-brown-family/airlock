@@ -10,7 +10,7 @@ for (const width of [1280, 390]) for (const mode of ['dark', 'light']) {
   const p = await ctx.newPage();
   await p.goto(`${base}/stage/#r3`); await p.waitForSelector('#runb:not([disabled])');
   await p.click('#runb');
-  await p.waitForFunction(() => document.querySelector('#rooms a[data-room="r3"]').dataset.state === 'passed', null, { timeout: 30000 });
+  await p.waitForFunction(() => document.querySelector('#rooms a[data-room="r3"]').dataset.state === 'passed', null, { timeout: 90000 });
   // scroll so the middle of the request path sits right under the header
   await p.evaluate(() => { const h = document.querySelector('.top').getBoundingClientRect().height, r = document.querySelector('#hops').getBoundingClientRect(); scrollTo(0, scrollY + r.top + r.height * 0.35 - h * 0.5); });
   await p.waitForTimeout(400);

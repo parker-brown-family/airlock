@@ -93,8 +93,8 @@ function renderHead(r) {
   if (r.plug) {
     const box = el('div', 'plug');
     const tg = el('button', 'tg'); tg.type = 'button'; tg.id = 'plugb'; tg.setAttribute('role', 'switch'); tg.setAttribute('aria-labelledby', 'plug-l'); tg.append(el('i')); tg.dataset.tip = 'Pull or restore the plug (p)';
-    const w = el('div'), b = el('b', '', 'Trust Authority, for your sessions'), q = el('p', 'quiet'), n = el('p', 'quiet'); b.id = 'plug-l'; q.id = 'plug-q'; n.id = 'plug-n';
-    w.append(b, q, n); box.append(tg, w); editsBox.append(box);
+    const w = el('div'), b = el('b', '', 'Trust Authority, for your sessions'), q = el('p', 'quiet'); b.id = 'plug-l'; q.id = 'plug-q';
+    w.append(b, q); box.append(tg, w); editsBox.append(box);
     tg.onclick = () => setPlug(trust === 'up' ? 'down' : 'up');
     plugWords();
   }
@@ -103,10 +103,8 @@ function plugWords(err) {
   const tg = $('#plugb'); if (!tg) return;
   tg.setAttribute('aria-checked', trust === 'up'); tg.closest('.plug').dataset.trust = trust;
   $('#plug-q').textContent = err ?? (trust === 'up' ? 'Connected. Switch it off to cut it; other visitors are never touched.' : 'Cut. No grant can be signed for you until it is back.');
-  // The room also cuts and restores the Trust Authority itself, mid-run, and writes no service record when it does
-  // (core, 2026-12-07). Any `service` record for trust, from any service, moves this switch; until one exists the
-  // switch shows only what the visitor set, and the room's verdict is the word on what happened.
-  $('#plug-n').textContent = 'The room also cuts and restores it on its own while it runs, and does not yet report that here, so this switch shows only what you set. The room’s verdict below says what happened.';
+  // Every change to the plug is a `service` record in the visitor's own stream (the switch, room 9's own cut and
+  // restore, and the restore any other room makes on start), and route() moves the switch on each one.
 }
 async function setPlug(want) {
   const r = await api('/api/rooms/r9/plug', { trust: want });
@@ -222,7 +220,7 @@ function resetView() {
   const r = ROOMS.find((x) => x.id === current);
   cancelAnimationFrame(view?.timer ?? 0);
   clearPath(); cards.replaceChildren(); ledgerReset();
-  view = { proposals: 0, lastCmd: null, grants: new Map(), order: [], approval: null, lanes: null, lastHash: null, timer: 0 };
+  view = { proposals: 0, lastCmd: null, grants: new Map(), order: [], approval: null, lanes: null, lastHash: null, timer: 0, held: null };
   $('#path').classList.toggle('bypassed', current === 'r8');
   if (current === 'r8') $('#now').replaceChildren(el('span', '', 'Room 8 runs outside the harness. Nothing on this path is asked, so nothing on it lights.'));
   if (r.lanes) { view.lanes = buildLanes(); drawLanes(); }
@@ -287,7 +285,8 @@ function approvalCard(ev, live) {
     const yes = el('button', 'gel', 'Approve'); yes.type = 'button'; yes.dataset.tip = 'Approve (a)';
     const no = el('button', 'plain', 'Deny'); no.type = 'button'; no.dataset.tip = 'Deny (d)';
     const say = el('span', 'quiet'); say.setAttribute('role', 'status');
-    acts.append(yes, no, say); c.append(h, el('p', 'quiet'), el('pre'), acts);
+    const due = el('p', 'due');
+    acts.append(yes, no, say); c.append(h, el('p', 'quiet'), el('pre'), due, acts);
     cards.prepend(c); view.approvalEl = c;
     const answer = async (ok) => {
       yes.disabled = no.disabled = true; say.textContent = 'Sending…';
@@ -304,10 +303,44 @@ function approvalCard(ev, live) {
   $('p', c).textContent = d.state === 'pending' ? `Agent ${ev.agent ?? 'unknown'} asks. ${d.reason ?? ''}` : d.state === 'approved' ? 'A grant for this exact command, and only it, follows.' : 'Nothing ran.';
   $('pre', c).textContent = d.cmd ?? '';
   $$('button', c).forEach((b) => { b.disabled = d.state !== 'pending'; });
+  view.approvalDue = d.state === 'pending' ? approvalDue(ev) : null;
+  dueTick();
   if (live && d.state === 'pending') {   // the visitor's own Run asked this, so bringing it into view is not moving the page under them
     const r = c.getBoundingClientRect();
     c.focus({ preventScroll: true }); if (r.top < 110 || r.bottom > innerHeight) c.scrollIntoView({ block: 'center', behavior: reduced.matches ? 'auto' : 'smooth' });
   }
+}
+
+/**
+ * When a pending approval stops mattering, taken from records, never from a constant. The approval record's own
+ * `expires_at` (epoch seconds or an ISO time) wins when it carries one. Otherwise, in a run whose grant is held on
+ * the wire (room 6), the gateway lets the hold go a second before that grant's exp and expires the approval then
+ * (gateway main.ts, m2-9), so the deadline is that grant's exp less a second, on the same clock as its ring. With
+ * neither, the deadline is unknown and the card says so rather than invent one.
+ */
+function approvalDue(ev) {
+  const d = ev.data, here = ev._at ?? Date.now(), sent = Date.parse(ev.t);
+  const given = num(d.expires_at) ? d.expires_at * 1000 : typeof d.expires_at === 'string' ? Date.parse(d.expires_at) : NaN;
+  if (!isNaN(given) && !isNaN(sent)) return { at: here + (given - sent), why: 'the gateway stops waiting' };
+  const gr = view.held && view.grants.get(view.held);
+  if (gr?.life != null && gr.state === 'live') return { at: gr.at + gr.life * 1000 - 1000, why: 'the held grant is let go' };
+  return { at: null, why: null };
+}
+function dueTick() {
+  const c = view?.approvalEl; if (!c) return;
+  const p = $('.due', c), due = view.approvalDue, v = view;
+  clearInterval(view.dueTimer);
+  if (!due) { p.hidden = true; return; }
+  p.hidden = false;
+  if (due.at == null) { p.dataset.state = 'unknown'; p.textContent = 'This request came with no deadline, so none is shown.'; return; }
+  const draw = () => {
+    if (view !== v || view.approvalDue !== due) { clearInterval(v.dueTimer); return; }
+    const left = Math.max(0, Math.ceil((due.at - Date.now()) / 1000));
+    p.dataset.state = left > 0 ? 'running' : 'done';
+    p.textContent = left > 0 ? `${left} s to answer, until ${due.why}.` : 'Time is up: an answer now changes nothing.';
+    if (!left) clearInterval(v.dueTimer);
+  };
+  draw(); view.dueTimer = setInterval(draw, 250);
 }
 
 // ---- rooms 6 and 8 side by side: the Airlock lane is room 6's last run, the sandbox lane room 8's
@@ -443,6 +476,7 @@ function apply(ev, live) {
   if (current === 'r8') { if (ev.kind === 'result') outCard(d); if (ev.kind === 'room' && (d.state === 'finished' || d.state === 'failed')) verdictCard(); return; }   // room 8 never touches the harness: its path stays dark
   switch (ev.kind) {
     case 'room':
+      if (d.state === 'step' && d.step === 'hold') view.held = view.order.at(-1) ?? null;   // the grant just issued for the held proposal
       if (d.state === 'step') { trailPath(); nowLine(`Step: ${d.step ?? '?'}.`, null, null); if (d.text) $('#now').append(el('span', '', d.text)); if (d.step === 'tighten') hop('profile', 'watch', 'tightened', live); }
       if (d.state === 'finished' || d.state === 'failed') verdictCard();
       break;
@@ -463,9 +497,11 @@ function apply(ev, live) {
       hop('profile', pState, d.profile == null ? 'none' : `${d.profile}${d.policy_version != null ? ` · v${d.policy_version}` : ''}`, live);
       const fit = num(d.task_fit) ? ` · fit ${d.task_fit.toFixed(2)}` : '';
       const s = d.verdict === 'allow' ? 'pass' : d.verdict === 'ask' ? 'ask' : 'refuse', say = (d.verdict === 'allow' ? 'allow' : d.code ?? d.verdict) + fit;
-      const v = view;
+      // held back a moment so the path lights in order; a newer decision replaces it (the real services finish a
+      // room in milliseconds, and a late service-down for proposal 2 must not paint over proposal 3's signature)
+      const v = view, mine = ev.seq; view.decision = mine;
       setTimeout(() => {
-        if (view !== v) return;
+        if (view !== v || view.decision !== mine) return;
         hop('authz', s, say, live);
         if (d.code === 'service-down') hop('trust', 'down', 'did not answer', live);
       }, live && !reduced.matches ? 220 : 0);

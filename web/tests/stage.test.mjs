@@ -38,7 +38,7 @@ async function serve(runDir) {
 
 before(async () => {
   run = mkdtempSync(join(tmpdir(), 'airlock-web-'));
-  start('dev/mock.mjs', { AIRLOCK_RUN: run, MOCK_SPEED: '8', MOCK_GRANT_S: '2' });
+  start('dev/mock.mjs', { AIRLOCK_RUN: run, MOCK_SPEED: '8', MOCK_GRANT_S: '4' });
   await until(() => existsSync(join(run, 'visitor.sock')), 8000, 'the mock gateway');
   base = await serve(run);
   browser = await chromium.launch();   // headless
@@ -71,7 +71,8 @@ test('every room runs to the end and shows every code its room must show', { tim
     await until(async () => ['passed', 'failed'].includes(await railState(p, id)), 30000, `room ${id} to finish`);
     const missing = await p.$$eval('.verdict .tok.missing', (xs) => xs.map((x) => x.textContent));
     assert.equal(await railState(p, id), 'passed', `room ${id} did not show: ${missing.join(', ')}`);
-    if (id === 'r9') { await p.click('#plugb'); await p.waitForSelector('#plugb[aria-checked="true"]'); }
+    // the room restores the plug itself at its end, and the gateway's service record moves the switch back (s2)
+    if (id === 'r9') await p.waitForSelector('#plugb[aria-checked="true"]');
   }
   // the grant card's ring ran down on a real deadline and the expired grant says so
   await p.evaluate(() => { location.hash = 'r3'; });
@@ -166,6 +167,17 @@ test('a room that finishes before the run request returns still shows, whole', {
     const finished = await p.$$eval('#ledger-rows li', (xs) => xs.filter((x) => /finished/.test(x.textContent)).length);
     assert.equal(finished, 1);
     await p.context().close();
+    // room 9 at full motion, where each decision lights Authorization a moment late: proposal 2's late service-down
+    // must not paint over the Trust Authority that signed proposal 3 (seen against the real services, 2026-12-07)
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'no-preference' });
+    const q = await ctx.newPage();
+    await q.goto(url + '/stage/#r9'); await q.waitForSelector('#runb:not([disabled])');
+    await q.click('#plugb'); await q.waitForSelector('#plugb[aria-checked="false"]');
+    await q.click('#runb');
+    await until(async () => (await q.getAttribute('#rooms a[data-room="r9"]', 'data-state')) === 'passed', 10000, 'fast room 9');
+    await q.waitForTimeout(600);
+    assert.equal(await q.getAttribute('.hop[data-hop="trust"]', 'data-state'), 'pass', `the Trust Authority box says ${await q.textContent('.hop[data-hop="trust"] .say')}`);
+    await ctx.close();
   } finally { rmSync(fast, { recursive: true, force: true }); }
 });
 
@@ -190,8 +202,64 @@ async function readThrough(p) {
   }, [shown, hidden]);
 }
 
+test('the plug switch follows the gateway: cut by hand, then restored when another room starts', { timeout: 60000 }, async () => {
+  const p = await stage();
+  await p.goto(base + '/stage/#r9');
+  await p.waitForSelector('#plugb[aria-checked="true"]');
+  assert.equal(await p.$('#plug-n'), null, 'no note saying the room keeps its plug to itself');
+  await p.click('#plugb');
+  await p.waitForSelector('#plugb[aria-checked="false"]');
+  await p.evaluate(() => { location.hash = 'r1'; });
+  await p.waitForSelector('#rooms a[data-room="r1"][aria-current="true"]');
+  await p.click('#runb');
+  await until(async () => (await railState(p, 'r1')) === 'passed', 30000, 'room 1 to pass');
+  await p.evaluate(() => { location.hash = 'r9'; });
+  await p.waitForSelector('#plugb[aria-checked="true"]', { timeout: 5000 });   // nothing clicked it: the restore record did
+  assert.deepEqual(p.errors, []);
+  await p.context().close();
+});
+
+test('room 6\'s approval counts down to the moment the held grant is let go; room 4\'s says it has none', { timeout: 120000 }, async () => {
+  // a mock of its own, with 8-second grants, so the countdown has room to be read twice
+  const dir = mkdtempSync(join(tmpdir(), 'airlock-due-'));
+  try {
+    start('dev/mock.mjs', { AIRLOCK_RUN: dir, MOCK_SPEED: '8', MOCK_GRANT_S: '8' });
+    await until(() => existsSync(join(dir, 'visitor.sock')), 8000, 'the mock gateway');
+    const url = await serve(dir), p = await stage();
+    const due = () => p.$eval('.approval .due', (x) => ({ text: x.textContent, state: x.dataset.state, hidden: x.hidden }));
+    await p.goto(url + '/stage/#r6');
+    await p.waitForSelector('#runb:not([disabled])');
+    await p.click('#runb');
+    await p.waitForSelector('.approval[data-state="pending"]', { timeout: 15000 });
+    const first = await due(), n1 = Number(/^(\d+) s to answer, until the held grant is let go/.exec(first.text)?.[1]);
+    assert.equal(first.state, 'running', first.text);
+    assert.ok(n1 > 0 && n1 <= 7, `the deadline comes from the held grant (8 s, less the second the gateway keeps): ${first.text}`);
+    await new Promise((r) => setTimeout(r, 1600));
+    const n2 = Number(/^(\d+) s/.exec((await due()).text)?.[1]);
+    assert.ok(n2 < n1, `it counts down: ${n1} then ${n2}`);
+    // nobody answers: the approval lapses with the hold, and the room ends as the gateway says
+    await p.waitForSelector('.approval[data-state="expired"]', { timeout: 15000 });
+    assert.equal((await due()).hidden, true, 'no countdown on an answered or lapsed card');
+    await until(async () => ['passed', 'failed'].includes(await railState(p, 'r6')), 30000, 'room 6 to finish');
+    assert.equal(await railState(p, 'r6'), 'passed');
+    assert.ok(await p.$('.verdict .tok:not(.missing):text("approval-denied")'), 'the lapsed approval ends approval-denied');
+    // room 4 holds no grant, and its approval record carries no deadline, so the card shows none
+    await p.evaluate(() => { location.hash = 'r4'; });
+    await p.waitForSelector('#rooms a[data-room="r4"][aria-current="true"]');
+    await p.click('#runb');
+    await p.waitForSelector('.approval[data-state="pending"]', { timeout: 15000 });
+    const r4 = await due();
+    assert.equal(r4.state, 'unknown'); assert.match(r4.text, /no deadline/);
+    await p.click('.approval .plain');
+    await until(async () => (await railState(p, 'r4')) === 'passed', 30000, 'room 4 to pass');
+    assert.deepEqual(p.errors, []);
+    await p.context().close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('nothing reads through the header when the stage is scrolled under it', { timeout: 90000 }, async () => {
-  // measured 2026-12-07: Halo's 62% ground let the lit hops through by up to 48 of 255 levels; at 97% the most is under 8
+  // measured 2026-12-07: Halo's 62% ground let the lit hops through by up to 48 of 255 levels; 97% still showed a
+  // faint ghost of their labels in a screenshot (under 8 levels); opaque, nothing changes
   for (const width of [1280, 390]) for (const mode of ['dark', 'light']) {
     const p = await stage(width, mode);
     await p.goto(base + '/stage/#r3'); await p.waitForSelector('#runb:not([disabled])');
@@ -201,7 +269,7 @@ test('nothing reads through the header when the stage is scrolled under it', { t
     await p.waitForTimeout(250);
     assert.ok(await p.evaluate(() => document.querySelector('#hops').getBoundingClientRect().top < document.querySelector('.top').getBoundingClientRect().bottom), 'the path is under the header');
     const most = await readThrough(p);
-    assert.ok(most <= 12, `${width} px ${mode}: the page changes the header's pixels by up to ${most} of 255 levels`);
+    assert.ok(most <= 1, `${width} px ${mode}: the page changes the header's pixels by up to ${most} of 255 levels`);
     await p.context().close();
   }
 });
