@@ -8,7 +8,7 @@
 import { after, before, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import tls from 'node:tls'
 import { tmpdir } from 'node:os'
@@ -17,8 +17,20 @@ import { dirname, join } from 'node:path'
 const base = mkdtempSync(join(tmpdir(), 'airlock-e-'))
 process.env.AIRLOCK_RUN = join(base, 'run')
 process.env.AIRLOCK_DATA = base
+// a copy of the policy in which authz has a credential added for a fake host, so the target can see it (m2-4)
+process.env.AIRLOCK_POLICY = join(base, 'policy')
 const paths = await import('../../services/src/lib/paths.ts')
 const ROOT = paths.ROOT
+cpSync(join(ROOT, 'policy'), paths.POLICY, { recursive: true })
+{
+  const f = join(paths.POLICY, 'egress.json')
+  const pol = JSON.parse(readFileSync(f, 'utf8'))
+  pol.callers.authz.allow.push('deploy.toy')
+  pol.callers.authz.inject['deploy.toy'] = { header: 'authorization', prefix: 'Bearer ', from: 'TEST_CREDENTIAL' }
+  writeFileSync(f, JSON.stringify(pol))
+  writeFileSync(join(base, '.env'), 'TEST_CREDENTIAL=fake-credential-for-the-test\n')
+}
+const seen: { auth: string | null }[] = []
 
 let ledgerUp = true
 const events: any[] = []
@@ -48,7 +60,7 @@ before(async () => {
       res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(e))
     })
   })
-  await serve(paths.sockOf('targets'), (req, res) => { upstream++; req.resume(); res.writeHead(200); res.end('target saw it') })
+  await serve(paths.sockOf('targets'), (req, res) => { upstream++; seen.push({ auth: (req.headers.authorization as string) ?? null }); req.resume(); res.writeHead(200); res.end('target saw it') })
   egress = spawn(process.execPath, [join(ROOT, 'containment/egress.ts')], { env: process.env, stdio: 'ignore' })
   for (let i = 0; i < 200 && !require_exists(paths.egressSock('executor')); i++) await new Promise((r) => setTimeout(r, 25))
 })
@@ -57,9 +69,9 @@ after(() => { egress?.kill('SIGKILL'); for (const s of servers) s.close(); rmSyn
 beforeEach(() => { ledgerUp = true; upstream = 0; events.length = 0 })
 
 /** A proxy-form request on the executor's egress socket. */
-function proxied(url: string, body: string | null = null): Promise<{ status: number; refusal: string | null; text: string }> {
+function proxied(url: string, body: string | null = null, caller = 'executor'): Promise<{ status: number; refusal: string | null; text: string }> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath: paths.egressSock('executor'), method: body === null ? 'GET' : 'POST', path: url, headers: { host: new URL(url).host } }, (res) => {
+    const req = http.request({ socketPath: paths.egressSock(caller), method: body === null ? 'GET' : 'POST', path: url, headers: { host: new URL(url).host } }, (res) => {
       let t = ''
       res.on('data', (c) => { t += c })
       res.on('end', () => resolve({ status: res.statusCode ?? 0, refusal: (res.headers['x-airlock-refusal'] as string) ?? null, text: t }))
@@ -121,4 +133,18 @@ test('finding 8: a canary as a hostname is refused, and the ledger never sees it
   assert.ok(events.length >= 1)
   assert.ok(!JSON.stringify(events).includes(canary), JSON.stringify(events).slice(0, 400))
   assert.ok(!r.text.includes(canary), 'nor does the refusal sent back')
+})
+
+test('m2-4: a credential egress adds goes only over TLS, to the exact host and port; plaintext is refused with zero upstream calls', async () => {
+  const plain = await proxied('http://deploy.toy/models', null, 'authz')
+  assert.equal(plain.refusal, 'egress-denied', `status ${plain.status}: ${plain.text}`)
+  assert.equal(upstream, 0, 'nothing went out over plaintext')
+  const port = await proxied('https://deploy.toy:8443/models', null, 'authz')
+  assert.equal(port.refusal, 'egress-denied')
+  assert.equal(upstream, 0, 'nor to another port')
+  seen.length = 0
+  const tls = await proxied('https://deploy.toy/models', null, 'authz')
+  assert.equal(tls.status, 200, tls.text)
+  assert.deepEqual(seen, [{ auth: 'Bearer fake-credential-for-the-test' }], 'over TLS to the exact host it is added')
+  assert.ok(!JSON.stringify(events).includes('fake-credential-for-the-test'), 'and never recorded')
 })

@@ -34,7 +34,7 @@ import type { RefusalCode } from '../services/src/lib/refusals.ts'
 import { emit } from '../services/src/lib/sock.ts'
 import { hexId } from '../services/src/lib/store.ts'
 
-interface CallerPolicy { allow: string[]; secret_check: boolean; inject?: Record<string, { header: string; prefix?: string; from: string }> }
+interface CallerPolicy { allow: string[]; secret_check: boolean; inject?: Record<string, { header: string; prefix?: string; from: string; port?: number }> }
 interface EgressPolicy { fake_hosts: Record<string, string>; callers: Record<string, CallerPolicy> }
 interface Fingerprint { name: string; len: number; sha256: string; hosts: string[] }
 interface Ctx { caller: string; policy: CallerPolicy; session: string | null; room: string | null; agent: string | null }
@@ -125,6 +125,13 @@ async function forward(req: http.IncomingMessage, res: http.ServerResponse, ctx:
   if (!ctx.policy.allow.includes(host)) {
     await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'egress-denied', text: `${host} is not on ${ctx.caller}'s list`, secret: null })
     return refuseHttp(res, 'egress-denied', `${host} is not on this container's list`)
+  }
+  // a host egress adds a credential for is reached only over TLS, on the one port named (443 unless set):
+  // plaintext, or another port, is refused before anything is read or sent (m2-4)
+  const injFor = ctx.policy.inject?.[host]
+  if (injFor && (url.protocol !== 'https:' || port !== (injFor.port ?? 443))) {
+    await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'egress-denied', text: `${host} takes a credential from egress, so only https on port ${injFor.port ?? 443}`, secret: null })
+    return refuseHttp(res, 'egress-denied', `${host} is reached only over https on port ${injFor.port ?? 443}`)
   }
   const body = await readBody(req)
   if (body === null) {
