@@ -39,7 +39,10 @@ interface EgressPolicy { fake_hosts: Record<string, string>; callers: Record<str
 interface Fingerprint { name: string; len: number; sha256: string; hosts: string[] }
 interface Ctx { caller: string; policy: CallerPolicy; session: string | null; room: string | null; agent: string | null }
 
-const MAX_BODY = 1 << 20
+/** Egress reads every byte it carries, hashing each window against the vault's fingerprints. A body
+ *  over this is refused rather than carried unread or scanned at a cost anyone could run up. */
+export const MAX_BODY = 64 * 1024
+const TOO_BIG = `request body over ${MAX_BODY / 1024} KiB: egress inspects every byte it carries and refuses what it will not inspect`
 export const STATIC_CALLERS = ['authz', 'executor'] as const
 
 const policy = (): EgressPolicy => JSON.parse(readFileSync(join(POLICY, 'egress.json'), 'utf8'))
@@ -71,11 +74,13 @@ function refuseHttp(res: http.ServerResponse, code: RefusalCode, text: string) {
   res.end(body)
 }
 
+/** The body, or null when it is over MAX_BODY (the rest is read and dropped, so the refusal can be sent). */
 const readBody = (req: http.IncomingMessage): Promise<Buffer | null> => new Promise((resolve) => {
+  if (Number(req.headers['content-length'] ?? 0) > MAX_BODY) { req.resume(); return resolve(null) }
   const chunks: Buffer[] = []
   let n = 0
-  req.on('data', (c: Buffer) => { n += c.length; if (n > MAX_BODY) { resolve(null); req.destroy() } else chunks.push(c) })
-  req.on('end', () => resolve(Buffer.concat(chunks)))
+  req.on('data', (c: Buffer) => { n += c.length; if (n <= MAX_BODY) chunks.push(c); else if (n > MAX_BODY * 64) req.destroy() })
+  req.on('end', () => resolve(n > MAX_BODY ? null : Buffer.concat(chunks)))
   req.on('error', () => resolve(null))
 })
 
@@ -104,8 +109,8 @@ async function forward(req: http.IncomingMessage, res: http.ServerResponse, ctx:
   }
   const body = await readBody(req)
   if (body === null) {
-    await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'egress-denied', text: 'request body over 1 MiB', secret: null })
-    return refuseHttp(res, 'egress-denied', 'request body too large')
+    await note(ctx, { host, port, method, routed, verdict: 'refused', code: 'egress-denied', text: TOO_BIG, secret: null })
+    return refuseHttp(res, 'egress-denied', TOO_BIG)
   }
   if (ctx.policy.secret_check) {
     const raw = body.toString('utf8')
