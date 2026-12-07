@@ -1,0 +1,18 @@
+[Unit]
+Description=Airlock: the visitor-facing stage on 127.0.0.1:8790 (refuses anything without the edge header)
+After=airlock-stack.service
+Wants=airlock-stack.service
+
+[Service]
+WorkingDirectory=@SRC@/web
+Environment=PATH=@NODE_BIN@:/usr/bin
+Environment=AIRLOCK_RUN=%t/airlock
+Environment=HOST=127.0.0.1
+Environment=PORT=8790
+EnvironmentFile=@CONF@/web.env
+ExecStart=@NODE_BIN@/node server.ts
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

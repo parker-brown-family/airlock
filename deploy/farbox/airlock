@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# airlock — run Airlock on the far box as systemd user units. Nothing here needs sudo.
+#
+#   airlock install   clone or update ~/airlock, npm ci, make keys and the canary, install and start the units
+#   airlock tunnel    create Airlock's own Cloudflare tunnel and its origin hostname (idempotent)
+#   airlock up|down   start or stop the stack, the web server and the tunnel
+#   airlock status    the units, the head deployed, and a smoke test
+#   airlock logs [u]  journal of one unit (stack, web, tunnel, follow), or all
+#   airlock follow    deploy the newest main if it moved; the follow timer runs this every two minutes
+#   airlock smoke     ask the web server for the rooms, with the edge header, through loopback
+#
+# Layout on the box:
+#   ~/airlock                         the checkout (main only)
+#   ~/.local/share/airlock            AIRLOCK_DATA: ledger/, state/, vault/, .env (the Jev key, 0600)
+#   $XDG_RUNTIME_DIR/airlock          AIRLOCK_RUN: the sockets
+#   ~/.config/airlock/web.env         AIRLOCK_EDGE_SECRET (0600), shared with the Cloudflare Worker
+#   ~/.config/airlock/cloudflared.yml the tunnel's ingress: the origin hostname to 127.0.0.1:8790
+set -euo pipefail
+
+REPO_URL=${AIRLOCK_REPO_URL:-git@github-bfs:parker-brown-family/airlock.git}
+SRC=${AIRLOCK_SRC:-$HOME/airlock}
+DATA=${AIRLOCK_DATA:-$HOME/.local/share/airlock}
+CONF=$HOME/.config/airlock
+UNITS=$HOME/.config/systemd/user
+NODE_BIN=${AIRLOCK_NODE_BIN:-$HOME/.local/share/mise/installs/node/latest/bin}
+ORIGIN_HOST=${AIRLOCK_ORIGIN_HOST:-airlock-origin.phys-see-o.app}
+TUNNEL_NAME=airlock
+export PATH="$NODE_BIN:$PATH"
+
+say() { printf '[airlock] %s\n' "$*"; }
+die() { printf '[airlock] %s\n' "$*" >&2; exit 1; }
+
+cloudflared_bin() {
+  command -v cloudflared 2>/dev/null && return
+  local hw=$HOME/.local/share/headwaters/tools/cloudflared/bin/cloudflared
+  [[ -x $hw ]] && { echo "$hw"; return; }
+  die "no cloudflared on PATH or in Head Waters' tools"
+}
+
+checkout() {
+  if [[ -d $SRC/.git ]]; then
+    git -C "$SRC" fetch -q origin main
+    git -C "$SRC" checkout -q main
+    git -C "$SRC" merge -q --ff-only origin/main
+  else
+    git clone -q --branch main "$REPO_URL" "$SRC"
+  fi
+  (cd "$SRC" && npm ci --no-audit --no-fund --silent --ignore-scripts)
+  if [[ -f $SRC/web/package-lock.json ]]; then (cd "$SRC/web" && npm ci --no-audit --no-fund --silent --ignore-scripts); fi
+  if [[ -f $SRC/web/package.json ]] && grep -q '"build"' "$SRC/web/package.json"; then (cd "$SRC/web" && npm run -s build); fi
+}
+
+install_units() {
+  mkdir -p "$UNITS" "$CONF" "$DATA"
+  chmod 700 "$CONF" "$DATA"
+  for u in "$SRC"/deploy/farbox/units/*; do
+    sed -e "s|@SRC@|$SRC|g" -e "s|@DATA@|$DATA|g" -e "s|@CONF@|$CONF|g" -e "s|@NODE_BIN@|$NODE_BIN|g" \
+        -e "s|@CLOUDFLARED@|$(cloudflared_bin)|g" "$u" > "$UNITS/$(basename "$u")"
+  done
+  if [[ ! -f $CONF/web.env ]]; then
+    umask 077; printf 'AIRLOCK_EDGE_SECRET=%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '/+=' | head -c 43)" > "$CONF/web.env"
+    say "made a new edge secret in $CONF/web.env (copy it into the Worker with: airlock edge-secret | wrangler secret put AIRLOCK_EDGE_SECRET)"
+  fi
+  systemctl --user daemon-reload
+}
+
+cmd_install() {
+  checkout
+  (cd "$SRC" && AIRLOCK_DATA="$DATA" node services/src/install.ts)
+  install_units
+  systemctl --user enable -q --now airlock-stack.service airlock-web.service airlock-follow.timer
+  [[ -f $CONF/cloudflared.yml ]] && systemctl --user enable -q --now airlock-tunnel.service
+  git -C "$SRC" rev-parse HEAD > "$CONF/deployed"
+  say "installed $(git -C "$SRC" log --oneline -1)"
+}
+
+cmd_tunnel() {
+  local cf; cf=$(cloudflared_bin)
+  mkdir -p "$CONF"; chmod 700 "$CONF"
+  if ! "$cf" tunnel info "$TUNNEL_NAME" >/dev/null 2>&1; then
+    "$cf" tunnel create --credentials-file "$CONF/tunnel.json" "$TUNNEL_NAME" >/dev/null
+    say "created tunnel $TUNNEL_NAME"
+  fi
+  local id; id=$("$cf" tunnel info "$TUNNEL_NAME" 2>/dev/null | awk '/^ID:/{print $2}')
+  [[ -n $id ]] || id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["TunnelID"])' "$CONF/tunnel.json")
+  cat > "$CONF/cloudflared.yml" <<EOF
+tunnel: $id
+credentials-file: $CONF/tunnel.json
+no-autoupdate: true
+ingress:
+  - hostname: $ORIGIN_HOST
+    service: http://127.0.0.1:8790
+  - service: http_status:404
+EOF
+  "$cf" tunnel route dns "$TUNNEL_NAME" "$ORIGIN_HOST" 2>&1 | grep -v -i 'outdated' || true
+  systemctl --user daemon-reload
+  systemctl --user enable -q --now airlock-tunnel.service
+  say "tunnel $TUNNEL_NAME ($id) serves $ORIGIN_HOST"
+}
+
+cmd_smoke() {
+  local secret; secret=$(sed -n 's/^AIRLOCK_EDGE_SECRET=//p' "$CONF/web.env")
+  local code; code=$(curl -s -o /dev/null -w '%{http_code}' -H "x-airlock-edge: $secret" --max-time 5 http://127.0.0.1:8790/ || true)
+  local bare; bare=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8790/ || true)
+  say "with the edge header: $code (want 200) · without it: $bare (want 403)"
+  [[ $code == 200 && $bare == 403 ]]
+}
+
+cmd_follow() {
+  git -C "$SRC" fetch -q origin main
+  local want have; want=$(git -C "$SRC" rev-parse origin/main); have=$(cat "$CONF/deployed" 2>/dev/null || echo none)
+  [[ $want == "$have" ]] && exit 0
+  local before; before=$(git -C "$SRC" rev-parse HEAD)
+  say "deploying ${want:0:7} (was ${have:0:7})"
+  checkout
+  install_units
+  systemctl --user restart airlock-stack.service; sleep 6; systemctl --user restart airlock-web.service; sleep 2
+  if cmd_smoke; then
+    echo "$want" > "$CONF/deployed"; say "deployed ${want:0:7}"
+  else
+    say "smoke test failed on ${want:0:7}; rolling back to ${before:0:7}"
+    git -C "$SRC" checkout -q "$before"
+    (cd "$SRC" && npm ci --no-audit --no-fund --silent --ignore-scripts)
+    systemctl --user restart airlock-stack.service; sleep 6; systemctl --user restart airlock-web.service
+    echo "$want" > "$CONF/deployed.failed"
+    exit 1
+  fi
+}
+
+case ${1:-status} in
+  install) cmd_install ;;
+  tunnel) cmd_tunnel ;;
+  up) systemctl --user start airlock-stack.service airlock-web.service; [[ -f $CONF/cloudflared.yml ]] && systemctl --user start airlock-tunnel.service; true ;;
+  down) systemctl --user stop airlock-tunnel.service airlock-web.service airlock-stack.service 2>/dev/null || true ;;
+  status)
+    systemctl --user --no-pager list-units 'airlock-*' || true
+    say "deployed: $(cat "$CONF/deployed" 2>/dev/null | cut -c1-7) · main: $(git -C "$SRC" rev-parse --short origin/main 2>/dev/null)"
+    cmd_smoke || true ;;
+  logs) journalctl --user -u "airlock-${2:-*}" -n 200 --no-pager ;;
+  follow) cmd_follow ;;
+  smoke) cmd_smoke ;;
+  edge-secret) sed -n 's/^AIRLOCK_EDGE_SECRET=//p' "$CONF/web.env" ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
+esac

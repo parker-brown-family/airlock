@@ -1,0 +1,7 @@
+[Unit]
+Description=Airlock: deploy the newest main if it moved, smoke-test it, roll back on failure
+
+[Service]
+Type=oneshot
+Environment=PATH=@NODE_BIN@:/usr/bin:/usr/local/bin
+ExecStart=@SRC@/deploy/farbox/airlock follow

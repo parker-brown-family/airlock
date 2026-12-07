@@ -1,0 +1,17 @@
+[Unit]
+Description=Airlock: every service in its own bubblewrap container (ledger, registry, profiles, authz, trust, executor, monitor, gateway, agents, egress, targets)
+After=default.target
+
+[Service]
+WorkingDirectory=@SRC@
+Environment=PATH=@NODE_BIN@:/usr/bin
+Environment=AIRLOCK_RUN=%t/airlock
+Environment=AIRLOCK_DATA=@DATA@
+Environment=AIRLOCK_JEV=live
+ExecStart=@NODE_BIN@/node services/src/dev.ts --contained
+Restart=always
+RestartSec=3
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

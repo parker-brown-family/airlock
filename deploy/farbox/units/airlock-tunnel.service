@@ -1,0 +1,11 @@
+[Unit]
+Description=Airlock: its own Cloudflare tunnel, origin hostname to 127.0.0.1:8790
+After=airlock-web.service
+
+[Service]
+ExecStart=@CLOUDFLARED@ --no-autoupdate tunnel --config @CONF@/cloudflared.yml run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
