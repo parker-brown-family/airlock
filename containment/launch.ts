@@ -1,0 +1,89 @@
+/**
+ * launch: start one Airlock service inside its own bubblewrap container.
+ *
+ *   node containment/launch.ts <service>        (npm run dev:contained does this for every service)
+ *   node containment/launch.ts --print <service> prints the bwrap arguments and exits
+ *
+ * Every container gets: its own empty network (--unshare-all: net, pid, ipc, uts, user, cgroup), no
+ * capabilities, --die-with-parent, --new-session, /usr and the Node install read-only, the code
+ * read-only, a private /tmp — and only the data mounts docs/contracts/layout.md lists for it. Only
+ * egress shares the host network, and only egress's list decides where it goes.
+ *
+ * Sockets: services bind $AIRLOCK_RUN read-write (they serve on it and call each other), but the
+ * egress directory is covered with an empty tmpfs and only that service's own egress socket is bound
+ * back, so no service can pose as another to egress. The agents container gets no run directory at
+ * all: one bound socket, gateway.sock.
+ */
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { CA_DIR, DATA, EGRESS_DIR, KEYS, LEDGER_DIR, POLICY, PUBLIC_KEYS, ROOT, RUN, STATE, VAULT, egressSock, sockOf } from '../services/src/lib/paths.ts'
+import { ENTRY, ORDER, type Svc } from '../services/src/stack.ts'
+
+const NODE_DIR = dirname(dirname(process.execPath))
+const CODE = ['services', 'containment', 'rooms', 'targets', 'node_modules', 'package.json']
+
+type Mount = ['ro' | 'rw', string]
+
+/** What each service may see beyond the code. The containment tests read this table. */
+export function mountsFor(svc: Svc): Mount[] {
+  switch (svc) {
+    case 'ledger': return [['rw', LEDGER_DIR]]
+    case 'registry': return [['rw', join(STATE, 'registry')]]
+    case 'profiles': return [['ro', POLICY]]
+    case 'authz': return [['ro', join(KEYS, 'authz.key')]]
+    case 'trust': return [['ro', join(KEYS, 'trust.key')], ['rw', join(STATE, 'trust')]]
+    case 'executor': return [['ro', PUBLIC_KEYS], ['ro', VAULT], ['ro', join(CA_DIR, 'ca.pem')]]
+    case 'monitor': return []
+    case 'gateway': return []
+    case 'agents': return []
+    case 'egress': return [['ro', join(POLICY, 'egress.json')], ['ro', join(STATE, 'egress')], ['ro', join(CA_DIR, 'hosts')]]
+    case 'targets': return [['rw', join(STATE, 'targets')], ['ro', join(STATE, 'egress')]]
+  }
+}
+
+export function serviceArgs(svc: Svc): string[] {
+  const a = ['--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
+    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/bin', '/sbin',
+    '--ro-bind', NODE_DIR, NODE_DIR, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp']
+  if (svc === 'egress') {
+    // the one container with the host's network: it needs to resolve and reach the real hosts on its list
+    a.push('--share-net')
+    for (const f of ['/etc/resolv.conf', '/etc/hosts', '/etc/nsswitch.conf', '/etc/ssl', '/etc/ca-certificates']) if (existsSync(f)) a.push('--ro-bind', f, f)
+  }
+  for (const c of CODE) a.push('--ro-bind', join(ROOT, c), join(ROOT, c))
+  if (svc === 'agents') {
+    a.push('--ro-bind', sockOf('gateway'), sockOf('gateway'))
+  } else {
+    a.push('--bind', RUN, RUN)
+    if (svc !== 'egress') {
+      a.push('--tmpfs', EGRESS_DIR)
+      if (svc === 'authz') a.push('--ro-bind', egressSock('authz'), egressSock('authz'))
+      if (svc === 'executor') a.push('--ro-bind', egressSock('executor'), egressSock('executor'), '--bind', join(EGRESS_DIR, 'sandbox'), join(EGRESS_DIR, 'sandbox'))
+    }
+  }
+  for (const [mode, path] of mountsFor(svc)) a.push(mode === 'ro' ? '--ro-bind' : '--bind', path, path)
+  a.push('--clearenv', '--setenv', 'PATH', `${NODE_DIR}/bin:/usr/bin`, '--setenv', 'HOME', '/tmp', '--setenv', 'AIRLOCK_RUN', RUN, '--setenv', 'AIRLOCK_DATA', DATA, '--setenv', 'AIRLOCK_POLICY', POLICY, '--setenv', 'AIRLOCK_CONTAINED', '1')
+  for (const [k, v] of Object.entries(process.env)) if (k.startsWith('AIRLOCK_') && !['AIRLOCK_RUN', 'AIRLOCK_DATA', 'AIRLOCK_POLICY'].includes(k) && v !== undefined) a.push('--setenv', k, v)
+  a.push('--', process.execPath, join(ROOT, ENTRY[svc]))
+  return a
+}
+
+/** Directories a service's mounts need before bwrap can bind them. */
+function prepare(svc: Svc) {
+  for (const d of [RUN, LEDGER_DIR, join(STATE, 'registry'), join(STATE, 'trust'), join(STATE, 'targets'), join(EGRESS_DIR, 'sandbox')]) mkdirSync(d, { recursive: true })
+  for (const [, path] of mountsFor(svc)) if (!existsSync(path)) throw new Error(`${svc}: ${path} is missing; run npm run install first`)
+}
+
+if (import.meta.main) {
+  const print = process.argv.includes('--print')
+  const svc = process.argv.filter((x) => !x.startsWith('--')).at(2) as Svc
+  if (!ORDER.includes(svc)) { console.error(`usage: launch.ts [--print] <${ORDER.join('|')}>`); process.exit(2) }
+  if (print) { console.log(['bwrap', ...serviceArgs(svc)].join(' \\\n  ')); process.exit(0) }
+  prepare(svc)
+  const child = spawn('bwrap', serviceArgs(svc), { stdio: 'inherit' })
+  const stop = () => { child.kill('SIGKILL'); process.exit(0) }
+  process.on('SIGTERM', stop)
+  process.on('SIGINT', stop)
+  child.on('exit', (code, sig) => process.exit(code ?? (sig ? 1 : 0)))
+}

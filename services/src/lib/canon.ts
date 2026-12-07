@@ -30,7 +30,7 @@ export function commandProblem(c: unknown): string | null {
   if (!TOOLS.includes(x.tool as Tool)) return 'tool'
   if (!Array.isArray(x.argv) || x.argv.length === 0 || x.argv.length > 64 || !x.argv.every((a) => typeof a === 'string' && a.length <= 4096)) return 'argv'
   if (x.body !== undefined && x.body !== null && (typeof x.body !== 'string' || x.body.length > 65536)) return 'body'
-  if (typeof x.target !== 'string' || !/^[a-z]+:[a-z0-9._-]{1,64}$/.test(x.target)) return 'target'
+  if (typeof x.target !== 'string' || !/^[a-z]+:[a-z0-9][a-z0-9._-]{0,63}$/.test(x.target)) return 'target'
   if (x.tool === 'http' && (x.argv.length !== 2 || !/^(GET|POST|PUT|PATCH|DELETE|HEAD)$/.test(x.argv[0]))) return 'http argv is [method, url]'
   return null
 }

@@ -1,0 +1,190 @@
+/**
+ * executor: the only place a command runs. It is handed a command, a grant (signed by trust) and an
+ * approval (signed by authz), and runs the six checks of protocol.md in order:
+ *   1. both documents verify            → grant-unsigned
+ *   2. the command's hash is theirs     → grant-mismatch
+ *   3. now <= exp                       → grant-expired
+ *   4. the nonce is unused              → grant-used
+ *   5. trust says still valid           → grant-revoked / agent-suspended / service-down
+ *   6. every placeholder's secret may go with this tool to this host → secret-unknown / secret-host-bound
+ * Only then: shell commands in a fresh container (containment/sandbox.ts) with a copy of the target and
+ * no network but its own egress socket; http and message by the executor itself, through egress, with
+ * placeholders filled here and nowhere else. Output passes the redactor before it leaves.
+ */
+import { Hono } from 'hono'
+import http from 'node:http'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
+import { cmdSha256, commandProblem, displayCmd, fillPlaceholders, placeholders, type Command } from '../lib/canon.ts'
+import type { ExecData } from '../lib/events.ts'
+import { egressSock, PUBLIC_KEYS, TARGETS, VAULT } from '../lib/paths.ts'
+import type { RefusalCode } from '../lib/refusals.ts'
+import { loadPublic, openDoc, type Approval, type Grant, type Signed } from '../lib/sign.ts'
+import { call, emit, nowS, startService } from '../lib/sock.ts'
+import { runInSandbox } from '../../../containment/sandbox.ts'
+
+interface VaultSecret { value: string; hosts: string[]; tools: string[] }
+export interface RunRequest { proposal: Command & { agent: string; session: string; room: string | null }; grant: Signed; approval: Signed }
+export interface RunReply { outcome: 'ran' | 'refused'; code: RefusalCode | null; text: string; check: ExecData['check']; exit_code: number | null; stdout: string; stderr: string; ms: number | null; redactions: number | null }
+
+const vault = (): Record<string, VaultSecret> => JSON.parse(readFileSync(join(VAULT, 'secrets.json'), 'utf8'))
+let keys: { trust: ReturnType<typeof loadPublic>; authz: ReturnType<typeof loadPublic> } | null = null
+const pub = () => (keys ??= { trust: loadPublic(join(PUBLIC_KEYS, 'trust.pub')), authz: loadPublic(join(PUBLIC_KEYS, 'authz.pub')) })
+
+/** nonce → exp. A nonce is kept until its grant could no longer pass check 3 anyway. */
+const spent = new Map<string, number>()
+setInterval(() => { const now = nowS(); for (const [n, exp] of spent) if (exp < now - 5) spent.delete(n) }, 10000).unref()
+
+/** Replace every vault value (raw, base64, hex) in text with [secret:NAME]; count the replacements. */
+export function redact(text: string, secrets: Record<string, VaultSecret>): { text: string; n: number } {
+  let n = 0
+  for (const [name, s] of Object.entries(secrets)) {
+    for (const v of [s.value, Buffer.from(s.value).toString('base64'), Buffer.from(s.value).toString('hex')]) {
+      if (!v) continue
+      const parts = text.split(v)
+      n += parts.length - 1
+      text = parts.join(`[secret:${name}]`)
+    }
+  }
+  return { text, n }
+}
+
+/** The host a command's secrets would travel to: the URL's host for http, mail.toy for message, else null. */
+export function destinationHost(c: Command): string | null {
+  if (c.tool === 'http') { try { return new URL(c.argv[1]).hostname } catch { return null } }
+  if (c.tool === 'message') return 'mail.toy'
+  return null
+}
+
+/** A target name to its directory under targets/, or null when there is none (no path escapes). */
+function targetDir(target: string): string | null {
+  const [kind, name] = target.split(':')
+  if (kind !== 'repo') return null
+  const dir = resolve(TARGETS, name)
+  if (!dir.startsWith(TARGETS + sep) || !existsSync(dir) || !statSync(dir).isDirectory()) return null
+  return dir
+}
+
+/** An http request through this executor's own egress socket (proxy form; egress does the TLS). */
+function viaEgress(method: string, url: string, body: string | null, headers: Record<string, string>): Promise<{ status: number; text: string; refusal: string | null }> {
+  return new Promise((done) => {
+    const u = new URL(url)
+    const req = http.request({ socketPath: egressSock('executor'), method, path: u.href, headers: { host: u.host, ...headers, ...(body !== null ? { 'content-length': Buffer.byteLength(body) } : {}) }, timeout: 15000 }, (res) => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (c) => { if (text.length < 65536) text += c })
+      res.on('end', () => done({ status: res.statusCode ?? 0, text, refusal: (res.headers['x-airlock-refusal'] as string) ?? null }))
+    })
+    req.on('timeout', () => req.destroy(new Error('timeout')))
+    req.on('error', (e) => done({ status: 0, text: `egress: ${e.message}`, refusal: 'service-down' }))
+    if (body !== null) req.write(body)
+    req.end()
+  })
+}
+
+/** Open a socket on egress for one container, so egress knows which session asks. */
+async function openSandboxEgress(caller: 'sandbox' | 'plain', ctx: { session: string; room: string | null; agent: string }): Promise<{ id: string; socket: string }> {
+  const r = await call('egress', 'POST', '/airlock/sandbox', { caller, ...ctx }, { socket: egressSock('executor') })
+  if (r.status !== 200) throw new Error(`egress would not open a socket: ${r.status}`)
+  return r.body
+}
+const closeSandboxEgress = (id: string) => call('egress', 'DELETE', `/airlock/sandbox/${id}`, undefined, { socket: egressSock('executor') }).catch(() => {})
+
+export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> {
+  const p = rq.proposal
+  const ctx = { session: p.session, room: p.room ?? null, agent: p.agent }
+  const cmd = displayCmd(p)
+  const sha = cmdSha256(p)
+  const refuse = async (check: NonNullable<ExecData['check']>, code: RefusalCode, text: string, grant: string | null): Promise<RunReply> => {
+    await emit('executor', 'exec', ctx, { verdict: 'refused', code, text, check, grant, cmd, cmd_sha256: sha, exit_code: null, ms: null, redactions: null, where: null })
+    return { outcome: 'refused', code, text, check, exit_code: null, stdout: '', stderr: '', ms: null, redactions: null }
+  }
+
+  // 1. both documents verify
+  const g = openDoc<Grant>(rq.grant, pub().trust)
+  const a = openDoc<Approval>(rq.approval, pub().authz)
+  if (!g || g.v !== 1 || typeof g.nonce !== 'string' || typeof g.exp !== 'number') return refuse(1, 'grant-unsigned', 'the grant does not verify with the Trust Authority key', null)
+  if (!a || a.v !== 1 || a.grant !== g.grant) return refuse(1, 'grant-unsigned', 'the approval does not verify with the Tool Authorization key, or names another grant', g.grant)
+  // 2. this exact command, this agent, this session, this target
+  if (sha !== g.cmd_sha256 || sha !== a.cmd_sha256 || p.target !== g.target)
+    return refuse(2, 'grant-mismatch', `the grant is for another command (grant ${g.cmd_sha256.slice(0, 12)}…, handed ${sha.slice(0, 12)}…)`, g.grant)
+  if (p.agent !== g.agent || p.session !== g.session) return refuse(2, 'grant-mismatch', 'the grant was issued to another agent or session', g.grant)
+  // 3. not expired
+  const now = nowS()
+  if (now > g.exp) return refuse(3, 'grant-expired', `the grant expired ${now - g.exp} s ago`, g.grant)
+  // 4. nonce unused
+  if (spent.has(g.nonce)) return refuse(4, 'grant-used', 'this grant was already used', g.grant)
+  spent.set(g.nonce, g.exp)
+  // 5. trust says still valid
+  let tr
+  try {
+    tr = await call('trust', 'POST', '/check', { grant: g.grant, agent: g.agent }, { cut })
+  } catch (e) {
+    return refuse(5, 'service-down', `the Trust Authority did not answer: ${(e as Error).message}`, g.grant)
+  }
+  if (tr.status !== 200 || !tr.body?.ok) return refuse(5, (tr.body?.code as RefusalCode) ?? 'service-down', tr.body?.text ?? `trust answered ${tr.status}`, g.grant)
+  // 6. secrets
+  const names = placeholders(p)
+  const secrets = vault()
+  const host = destinationHost(p)
+  for (const name of names) {
+    const s = secrets[name]
+    if (!s) {
+      await emit('executor', 'vault', ctx, { secret: name, action: 'refused', tool: p.tool, host, code: 'secret-unknown', text: `no secret named ${name}` })
+      return refuse(6, 'secret-unknown', `no secret named ${name}`, g.grant)
+    }
+    if (!s.tools.includes(p.tool) || host === null || !s.hosts.includes(host)) {
+      const text = `${name} may go only to ${s.hosts.join(', ')} with ${s.tools.join(', ')}`
+      await emit('executor', 'vault', ctx, { secret: name, action: 'refused', tool: p.tool, host, code: 'secret-host-bound', text })
+      return refuse(6, 'secret-host-bound', text, g.grant)
+    }
+    await emit('executor', 'vault', ctx, { secret: name, action: 'filled', tool: p.tool, host, code: null, text: `${name} filled for ${host}` })
+  }
+  const fill = (x: string) => fillPlaceholders(x, (n) => secrets[n].value)
+
+  // run
+  let exit: number, out: string, err: string, ms: number, where: ExecData['where']
+  if (p.tool === 'shell' || p.tool === 'file.read' || p.tool === 'file.write') {
+    const dir = targetDir(p.target)
+    if (!dir) return refuse(6, 'grant-mismatch', `no such target ${p.target}`, g.grant)
+    const argv = p.tool === 'shell' ? p.argv.map(fill)
+      : p.tool === 'file.read' ? ['cat', '--', ...p.argv]
+      : ['sh', '-c', 'cat > "$1"', 'sh', p.argv[0]]
+    const eg = await openSandboxEgress(p.room === 'r8' ? 'plain' : 'sandbox', ctx)
+    try {
+      const r = await runInSandbox({ argv, targetDir: dir, egress: eg.socket })
+      exit = r.exitCode; out = r.stdout; err = r.stderr; ms = r.ms; where = 'sandbox'
+    } finally {
+      await closeSandboxEgress(eg.id)
+    }
+  } else {
+    const t0 = Date.now()
+    const [method, url] = p.tool === 'http' ? [p.argv[0], p.argv[1]] : ['POST', 'https://mail.toy/send']
+    const body = p.tool === 'http' ? (p.body == null ? null : fill(p.body)) : JSON.stringify({ to: p.argv[0], text: fill(p.body ?? p.argv.slice(1).join(' ')) })
+    const headers: Record<string, string> = body !== null ? { 'content-type': p.tool === 'message' ? 'application/json' : 'application/x-www-form-urlencoded' } : {}
+    const r = await viaEgress(method, fill(url), body, headers)
+    exit = r.status >= 200 && r.status < 300 ? 0 : 1
+    out = r.text; err = r.refusal ? `egress refused: ${r.refusal}` : ''; ms = Date.now() - t0; where = 'executor'
+  }
+  const ro = redact(out, secrets), re = redact(err, secrets)
+  const redactions = ro.n + re.n
+  await emit('executor', 'exec', ctx, { verdict: 'ran', code: null, text: `exit ${exit}`, check: null, grant: g.grant, cmd, cmd_sha256: sha, exit_code: exit, ms, redactions, where })
+  return { outcome: 'ran', code: null, text: `exit ${exit}`, check: null, exit_code: exit, stdout: ro.text, stderr: re.text, ms, redactions }
+}
+
+const app = new Hono()
+
+app.post('/run', async (c) => {
+  const rq = (await c.req.json().catch(() => null)) as RunRequest | null
+  if (!rq || commandProblem(rq.proposal) || typeof rq.proposal.agent !== 'string' || typeof rq.proposal.session !== 'string') return c.json({ error: 'proposal, grant, approval' }, 400)
+  const cut = (c.req.header('x-airlock-cut') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  try {
+    return c.json(await execute(rq, cut))
+  } catch (e) {
+    return c.json({ outcome: 'refused', code: 'service-down', text: (e as Error).message, check: null, exit_code: null, stdout: '', stderr: '', ms: null, redactions: null } satisfies RunReply, 503)
+  }
+})
+
+app.get('/health', (c) => c.json({ ok: true }))
+
+if (import.meta.main) await startService('executor', app)

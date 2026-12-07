@@ -28,6 +28,7 @@ test('commandProblem checks shape', () => {
   assert.equal(commandProblem({ tool: 'rm', argv: ['ls'], target: 'repo:toy-api' }), 'tool')
   assert.equal(commandProblem({ tool: 'shell', argv: [], target: 'repo:toy-api' }), 'argv')
   assert.equal(commandProblem({ tool: 'shell', argv: ['ls'], target: '../etc' }), 'target')
+  assert.equal(commandProblem({ tool: 'shell', argv: ['ls'], target: 'repo:..' }), 'target')
   assert.equal(commandProblem({ tool: 'http', argv: ['GET'], target: 'svc:x' }), 'http argv is [method, url]')
 })
 

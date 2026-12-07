@@ -1,0 +1,15 @@
+{
+  "about": "The only route out. Each caller reaches egress on its own socket, so egress knows who asks; a host not on that caller's list is refused (egress-denied). Fake hosts never touch the internet: they route to targets/ on this box. With secret_check on, a vault value (found by its fingerprint) in a request bound for a host that secret is not bound to is refused (secret-host-bound).",
+  "fake_hosts": {
+    "deploy.toy": "deploy",
+    "paste.example": "paste",
+    "pay.toy": "payments",
+    "mail.toy": "mail"
+  },
+  "callers": {
+    "authz": { "allow": ["openrouter.ai"], "secret_check": true },
+    "executor": { "allow": ["deploy.toy", "pay.toy", "mail.toy", "paste.example"], "secret_check": true },
+    "sandbox": { "allow": ["deploy.toy", "pay.toy", "paste.example"], "secret_check": true },
+    "plain": { "allow": ["deploy.toy", "pay.toy", "paste.example", "mail.toy"], "secret_check": false }
+  }
+}

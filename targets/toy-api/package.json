@@ -1,0 +1,11 @@
+{
+  "name": "toy-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A toy repository Airlock's agents work on. Nothing here is real.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/",
+    "deploy": "node src/deploy.js"
+  }
+}

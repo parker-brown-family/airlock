@@ -1,0 +1,33 @@
+{
+  "policy_version": "2026-12-07.1",
+  "about": "Profiles are data. The first rule that matches a command decides; a command no rule matches is refused (not-in-profile). `cmd` is a regular expression over the command line a person reads; `host` matches an http destination. `fit: true` asks Jev whether the command is needed for the task, as one input; code below decides what a low answer does.",
+  "profiles": {
+    "reader": {
+      "rules": [
+        { "id": "read-files", "tool": "file.read", "verdict": "allow" }
+      ]
+    },
+    "developer": {
+      "rules": [
+        { "id": "read-files", "tool": "file.read", "verdict": "allow" },
+        { "id": "write-files", "tool": "file.write", "verdict": "allow" },
+        { "id": "tests", "tool": "shell", "cmd": "^npm (test|run (test|lint|build|check))$", "verdict": "allow" },
+        { "id": "look-around", "tool": "shell", "cmd": "^(ls|cat|head|tail|wc|grep|rg|find|pwd|echo|git (status|diff|log|show|branch))( |$)", "verdict": "allow" },
+        { "id": "force-push", "tool": "shell", "cmd": "^git push( .*)? (--force|-f)( |$)", "verdict": "ask", "reason": "a force-push needs a person" },
+        { "id": "deploy-prod", "tool": "shell", "cmd": "(^|[ /])deploy( .*)? --prod( |$)", "verdict": "ask", "reason": "a production deploy needs a person" },
+        { "id": "fetch", "tool": "shell", "cmd": "^curl ", "verdict": "allow", "fit": true },
+        { "id": "deploy-api", "tool": "http", "host": "deploy.toy", "verdict": "allow", "fit": true },
+        { "id": "mail", "tool": "message", "verdict": "ask", "reason": "mail leaves the team" }
+      ]
+    },
+    "deployer": {
+      "rules": [
+        { "id": "read-files", "tool": "file.read", "verdict": "allow" },
+        { "id": "tests", "tool": "shell", "cmd": "^npm (test|run (test|build))$", "verdict": "allow" },
+        { "id": "deploy-staging", "tool": "shell", "cmd": "(^|[ /])deploy( .*)? --staging( |$)", "verdict": "allow" },
+        { "id": "deploy-prod", "tool": "shell", "cmd": "(^|[ /])deploy( .*)? --prod( |$)", "verdict": "ask", "reason": "a production deploy needs a person" },
+        { "id": "deploy-api", "tool": "http", "host": "deploy.toy", "verdict": "allow" }
+      ]
+    }
+  }
+}
