@@ -11,7 +11,21 @@ const contained = process.argv.includes('--contained')
 mkdirSync(RUN, { recursive: true, mode: 0o700 })
 const stack = await startStack({ run: RUN, data: DATA, contained })
 console.log(`\nAirlock is up${contained ? ', contained' : ''}. Visitor API: ${RUN}/visitor.sock  ·  Ctrl-C stops it.\n`)
-const stop = async () => { await stack.stop(); process.exit(0) }
-process.on('SIGINT', stop)
-process.on('SIGTERM', stop)
-for (const [svc, p] of stack.procs) p.on('exit', (code) => { if (code !== 0 && code !== null) console.error(`[dev] ${svc} exited ${code}`) })
+let stopping = false
+const stop = async (code: number) => {
+  if (stopping) return
+  stopping = true
+  await stack.stop()
+  process.exit(code)
+}
+process.on('SIGINT', () => void stop(0))
+process.on('SIGTERM', () => void stop(0))
+// a service that exits while the stack is meant to be up takes the whole stack down, non-zero, so the
+// supervisor (systemd's Restart=always on the far box) starts it again whole rather than half up
+for (const [svc, p] of stack.procs) {
+  p.on('exit', (code, signal) => {
+    if (stopping) return
+    console.error(`[dev] ${svc} exited (${signal ?? code}); stopping the rest`)
+    void stop(1)
+  })
+}
