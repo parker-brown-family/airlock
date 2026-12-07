@@ -1,0 +1,10 @@
+node_modules/
+run/
+*.log
+.env
+.env.*
+!.env.example
+vault/
+ledger/
+dist/
+.DS_Store

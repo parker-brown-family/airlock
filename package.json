@@ -1,0 +1,9 @@
+{
+  "name": "airlock",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A zero trust harness for AI agents you can try to break.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=26" }
+}
