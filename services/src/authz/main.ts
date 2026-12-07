@@ -194,7 +194,7 @@ app.post('/approvals/:id', async (c) => {
       return c.json({ verdict: 'deny', code: 'approval-denied', text: 'the person said no' }, 403)
     }
     await emit('authz', 'approval', ctx, { approval: id, state: 'approved', cmd, cmd_sha256: pe.cmd_sha256, by, reason: pe.reason })
-    const issued = await grantFor(p, pe.owner, pe.cmd_sha256, pe.profile, pe.policy_version, by, pe.cut)
+    const issued = await grantFor(p, pe.owner, pe.cmd_sha256, pe.profile, pe.policy_version, by, cutOf(c.req.header('x-airlock-cut')))
     if (!issued.ok) {
       await emit('authz', 'decision', ctx, { ...base, verdict: 'deny', code: issued.code, text: issued.text })
       return c.json({ verdict: 'deny', code: issued.code, text: issued.text }, 403)

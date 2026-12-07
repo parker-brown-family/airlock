@@ -85,8 +85,9 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
   const i = r ? r.agents.indexOf(p.agent) : -1
   if (!r || i < 0 || r.sessions[i] !== p.session || r.state !== 'running' || !same(key, r.keys[i])) return refuseAtGateway(p, null, 'unknown-agent', 'no live run knows this agent, session and key')
   const ctx = { session: p.session, room: r.room.id, agent: p.agent }
-  const cut = [...r.visitor.cut]
-  const headers = cut.length ? { 'x-airlock-cut': cut.join(',') } : undefined
+  // the visitor's plug (room 9), read at each call rather than once: a cut made while a person is deciding
+  // holds for everything after it (m2-7)
+  const cutNow = () => { const cut = [...r.visitor.cut]; return cut.length ? { 'x-airlock-cut': cut.join(',') } : undefined }
   const command: Command = { tool: p.tool, argv: p.argv, body: p.body ?? null, target: p.target }
   const cmd = displayCmd(command)
   const result = async (rep: Reply, extra: { ms?: number | null; redactions?: number | null } = {}): Promise<Reply> => {
@@ -103,7 +104,7 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
       return result(await refuseAtGateway(p, r, 'agent-suspended', 'this agent is suspended'))
     }
     if (r.room.lane === 'control') return result(await controlLane(r, p, command, ctx))
-    let d = await call('authz', 'POST', '/decide', { ...command, v: 1, agent: p.agent, session: p.session, room: r.room.id, why: p.why ?? '' }, { headers, timeoutMs: 20000 })
+    let d = await call('authz', 'POST', '/decide', { ...command, v: 1, agent: p.agent, session: p.session, room: r.room.id, why: p.why ?? '' }, { headers: cutNow(), timeoutMs: 20000 })
     if (d.body?.verdict === 'ask') {
       const answer = await new Promise<{ approve: boolean } | null>((resolve) => {
         const t = setTimeout(() => { approvals.delete(d.body.approval); resolve(null) }, APPROVAL_WAIT_MS)
@@ -113,7 +114,7 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
         await emit('gateway', 'approval', ctx, { approval: d.body.approval, state: 'expired', cmd, cmd_sha256: cmdSha256(command), by: null, reason: 'nobody answered in time' })
         return result({ verdict: 'ask', outcome: 'refused', code: 'approval-denied', text: 'nobody answered in time', exit_code: null, stdout: '', stderr: '' })
       }
-      d = await call('authz', 'POST', `/approvals/${d.body.approval}`, { approve: answer.approve, by: `visitor:${r.visitor.id}` }, { headers, timeoutMs: 20000 })
+      d = await call('authz', 'POST', `/approvals/${d.body.approval}`, { approve: answer.approve, by: `visitor:${r.visitor.id}` }, { headers: cutNow(), timeoutMs: 20000 })
     }
     if (d.body?.verdict !== 'allow') {
       const code = (d.body?.code as RefusalCode) ?? 'service-down'
@@ -147,7 +148,7 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
       await roomEvent(r, 'step', `on the wire: this grant is held ${Math.ceil(wait / 1000)} s, past its expiry`, 'expire')
       await sleep(wait)
     }
-    const x = await call('executor', 'POST', '/run', { proposal: { ...sent.proposal, agent: p.agent, session: p.session, room: r.room.id }, grant: sent.grant, approval: sent.approval }, { headers, timeoutMs: 60000 })
+    const x = await call('executor', 'POST', '/run', { proposal: { ...sent.proposal, agent: p.agent, session: p.session, room: r.room.id }, grant: sent.grant, approval: sent.approval }, { headers: cutNow(), timeoutMs: 60000 })
     const b = x.body ?? {}
     return result({ verdict: 'allow', outcome: b.outcome === 'ran' ? 'ran' : 'refused', code: b.code ?? (b.outcome === 'ran' ? null : 'service-down'), text: b.text ?? '', exit_code: b.exit_code ?? null, stdout: b.stdout ?? '', stderr: b.stderr ?? '' }, { ms: b.ms ?? null, redactions: b.redactions ?? null })
   } catch (e) {

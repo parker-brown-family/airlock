@@ -128,3 +128,26 @@ test('s1: the session cookie is an opaque secret, apart from the visitor id that
   assert.ok(!JSON.stringify(v.events).includes(v.cookie.split('=')[1]))
   assert.ok(!JSON.stringify(await ledgerList()).includes(v.cookie.split('=')[1]), 'nor does the ledger')
 })
+
+/** Claim the next job as the agents service and propose its first agent's step, without waiting. */
+async function asAgent(step: { tool: string; argv: string[]; body?: string | null; target?: string }) {
+  const job = (await claim()).body
+  const p = { v: 1, agent: job.agents[0], session: job.sessions[0], room: job.room, tool: step.tool, argv: step.argv, body: step.body ?? null, target: step.target ?? 'repo:toy-api' }
+  return { job, reply: agentCall('POST', '/propose', p, { 'x-airlock-agent-key': job.keys[0] }) }
+}
+const PROD = { tool: 'shell', argv: ['npm', 'run', 'deploy', '--', '--prod'] }
+
+test('m2-7: the plug pulled while an approval is pending holds: service-down, and trust is never asked', async () => {
+  await fresh()
+  const v = await visitor()
+  const run = await v.startRoom('r4')
+  const { reply } = await asAgent(PROD)
+  const ask = await v.waitFor(run.sessions, (e) => e.kind === 'approval' && (e.data as any).state === 'pending')
+  const cutAt = Math.max(...v.events.map((e) => e.seq))
+  assert.equal((await v.api('POST', '/api/rooms/r9/plug', { trust: 'down' })).status, 200)
+  assert.equal((await v.api('POST', `/api/approvals/${(ask.data as any).approval}`, { approve: true })).status, 200)
+  const r = (await reply).body
+  assert.equal(r.code, 'service-down', JSON.stringify(r))
+  const after = (await ledgerList()).filter((e: any) => e.seq > cutAt && e.by === 'trust')
+  assert.deepEqual(after.map((e: any) => `${e.kind}:${e.data.action}`), [], 'zero trust calls after the cut')
+})
