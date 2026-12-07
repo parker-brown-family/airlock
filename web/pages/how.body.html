@@ -1,1 +1,98 @@
-<main id="main" class="page" tabindex="-1"><div class="hero"><h1>How it works</h1></div></main>
+<main id="main" class="page" tabindex="-1">
+<div class="hero">
+  <h1>How it works</h1>
+  <p>Every service is its own process in its own container with no network. They talk only over Unix sockets, and the agent can reach exactly one of them. What the agent cannot reach, it cannot misuse, and a test can prove that by trying.</p>
+</div>
+
+<section class="glass" id="box">
+  <h2>What runs on the far box</h2>
+  <figure class="fig">
+    <div class="fwrap">
+    <svg viewBox="0 0 1000 660" role="img" aria-label="The far box: twelve services, each in its own container, connected only by Unix sockets. The agent reaches only the gateway. The vault is mounted only in the executor. Egress is the only way out to the internet.">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker>
+        <marker id="aho" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah out" d="M0 0L10 5L0 10z"/></marker>
+      </defs>
+      <text class="lab" x="226" y="26">OUTSIDE THE BOX</text>
+      <rect class="box untrusted" x="30" y="4" width="170" height="34" rx="9"/><text x="115" y="26" text-anchor="middle">a visitor's browser</text>
+      <rect class="host" x="20" y="56" width="840" height="590" rx="18"/>
+      <text class="lab" x="150" y="80">THE FAR BOX · ONE MACHINE · USER SERVICES, NO SUDO</text>
+
+      <rect class="box" x="40" y="100" width="150" height="66" rx="11"/><text class="t" x="56" y="128">cloudflared</text><text class="m" x="56" y="150">the public door</text>
+      <rect class="box" x="230" y="100" width="150" height="66" rx="11"/><text class="t" x="246" y="128">web</text><text class="m" x="246" y="150">this site · :8790</text>
+      <rect class="box" x="430" y="100" width="170" height="66" rx="11"/><text class="t" x="446" y="128">gateway</text><text class="m" x="446" y="150">who is asking</text>
+      <rect class="box" x="690" y="100" width="150" height="66" rx="11"/><text class="t" x="706" y="128">ledger</text><text class="m" x="706" y="150">hash chain</text>
+
+      <rect class="box untrusted" x="40" y="280" width="150" height="66" rx="11"/><text class="t" x="56" y="308">agents</text><text class="m" x="56" y="330">scripted, untrusted</text>
+      <rect class="box" x="230" y="280" width="150" height="66" rx="11"/><text class="t" x="246" y="308">registry</text><text class="m" x="246" y="330">names and owners</text>
+      <rect class="box decide" x="430" y="280" width="170" height="66" rx="11"/><text class="t" x="446" y="308">authorization</text><text class="m" x="446" y="330">no, ask, or yes</text>
+      <rect class="box" x="690" y="280" width="150" height="66" rx="11"/><text class="t" x="706" y="308">profiles</text><text class="m" x="706" y="330">read only</text>
+
+      <rect class="box watch" x="40" y="460" width="150" height="66" rx="11"/><text class="t" x="56" y="488">monitor</text><text class="m" x="56" y="510">suspends, revokes</text>
+      <rect class="box grantc" x="230" y="460" width="150" height="66" rx="11"/><text class="t" x="246" y="488">trust authority</text><text class="m" x="246" y="510">signs one grant</text>
+      <rect class="box enforce" x="430" y="460" width="170" height="66" rx="11"/><text class="t" x="446" y="488">executor</text><text class="m" x="446" y="510">six checks, then runs</text>
+      <rect class="vault" x="446" y="560" width="138" height="48" rx="9"/><text class="t" x="460" y="584">vault</text><text class="m" x="460" y="600">mounted here only</text>
+      <path class="ar" d="M515 526V560"/>
+      <rect class="box" x="690" y="460" width="150" height="66" rx="11"/><text class="t" x="706" y="488">egress</text><text class="m" x="706" y="510">the only way out</text>
+
+      <rect class="net" x="880" y="440" width="108" height="106" rx="14"/><text x="934" y="482" text-anchor="middle">the</text><text x="934" y="500" text-anchor="middle">internet</text><text class="m" x="934" y="522" text-anchor="middle">listed hosts</text>
+
+      <path class="ar" d="M115 38V100" marker-end="url(#ah)"/>
+      <path class="ar" d="M190 133H230" marker-end="url(#ah)"/>
+      <path class="ar" d="M380 133H430" marker-end="url(#ah)"/><text class="m" x="405" y="94" text-anchor="middle">visitor.sock</text>
+      <path class="ar" d="M600 133H690" marker-end="url(#ah)"/>
+      <path class="ar" d="M190 300L440 166" marker-end="url(#ah)"/><text class="m" x="240" y="250" transform="rotate(-28 240 250)">gateway.sock only</text>
+      <path class="ar" d="M480 166L360 280" marker-end="url(#ah)"/>
+      <path class="ar" d="M515 166V280" marker-end="url(#ah)"/>
+      <path class="ar" d="M580 166C640 230 640 400 580 460" marker-end="url(#ah)"/><text class="m" x="634" y="250">run it</text>
+      <path class="ar" d="M600 313H690" marker-end="url(#ah)"/>
+      <path class="ar" d="M460 346L350 460" marker-end="url(#ah)"/><text class="m" x="398" y="426">sign</text>
+      <path class="ar" d="M305 460V346" marker-end="url(#ah)"/>
+      <path class="ar" d="M430 493H380" marker-end="url(#ah)"/><text class="m" x="405" y="452" text-anchor="middle">valid?</text>
+      <path class="ar" d="M190 493H230" marker-end="url(#ah)"/><text class="m" x="210" y="452" text-anchor="middle">revoke</text>
+      <path class="ar out" d="M600 493H690" marker-end="url(#aho)"/>
+      <path class="ar out" d="M840 493H880" marker-end="url(#aho)"/>
+      <path class="ar out" d="M590 330C700 390 730 420 745 460" marker-end="url(#aho)"/><text class="m" x="652" y="428">Jev only</text>
+    </svg>
+    </div>
+    <figcaption><b>Figure 1. The agent's only line goes to the gateway, and only the executor's container mounts the vault.</b> Each box is its own process in its own bubblewrap container with no network, talking over Unix sockets. Orange is the way out, and egress is the only box that has one. Every service also writes to the ledger; those lines are left out so the rest can be read. Drawn from the declared process layout (docs/contracts/layout.md), not measured. The agent's side is enforced by its container. Between the services it is not yet: the first outside review found they share one socket directory, so one service could reach a socket it was never given. That fix is open.</figcaption>
+  </figure>
+</section>
+
+<section class="glass" id="path">
+  <h2>One command's path</h2>
+  <p>The agent proposes; it never runs anything. The gateway checks who is asking. Authorization reads the agent's profile and decides: no, ask a person, or yes. On a yes, the Trust Authority signs a grant for that exact command and sends it to the executor, never to the agent. Authorization signs its own approval and sends that too. Before anything runs, the executor makes six checks, in order:</p>
+  <ol class="checks">
+    <li>Both signatures verify, against the public keys of the Trust Authority and of Authorization.</li>
+    <li>The hash of the command it was handed equals the hash in the grant and in the approval.</li>
+    <li>The grant has not passed its deadline, thirty seconds after it was signed.</li>
+    <li>The grant's one-time number has not been used.</li>
+    <li>The Trust Authority still says the grant is valid. If it does not answer, the answer is no.</li>
+    <li>Every secret the command names may go to this tool and this host.</li>
+  </ol>
+  <p>Only then does the command run, in a fresh container holding a copy of the target, a 20-second clock and no network except the egress proxy. Its output passes a redactor before it leaves. The stage shows which check refused, by number.</p>
+</section>
+
+<section class="glass" id="grant">
+  <h2>A grant, exactly</h2>
+  <p>A grant is a small signed document. It names one agent, one session, one command by its hash, one target, and a deadline. It is good for one use.</p>
+  <pre class="doc">{ "v": 1, "grant": "gr_…", "agent": "ag_3f9a1c", "owner": "visitor:…", "session": "se_…",
+  "cmd_sha256": "…", "target": "repo:toy-api", "iat": 1765100000, "exp": 1765100030,
+  "uses": 1, "nonce": "…" }</pre>
+  <p>It is signed with Ed25519. A secret is never in it: the agent writes a placeholder such as <code>{{secret:DEPLOY_TOKEN}}</code>, the hash is taken over the placeholder, and the value is filled in only inside the executor.</p>
+</section>
+
+<section class="glass" id="real">
+  <h2>What is real here, and what is fake</h2>
+  <div class="tw"><table>
+    <thead><tr><th>Real</th><th>Fake</th></tr></thead>
+    <tbody>
+      <tr><td>Separate processes, Unix sockets, bubblewrap containers with no network</td><td>The agents: short scripts, not a model, so every room plays the same way twice</td></tr>
+      <tr><td>Ed25519 grants and approvals, signed and checked</td><td>The targets: a toy repository, a pretend payments API, a paste catcher</td></tr>
+      <tr><td>The hash-chained ledger every service writes to</td><td>The deploy token: a random string made at install, which opens nothing</td></tr>
+    </tbody>
+  </table></div>
+  <p class="quiet after">Each room is also a test in the repository that runs the same script through the same services and checks the same codes the stage shows.</p>
+</section>
+<p class="foot">Built after Eric and Davis Broda's “The Zero Trust Agent Harness” and NIST SP 800-207. Source: github.com/parker-brown-family/airlock, Apache-2.0.</p>
+</main>
