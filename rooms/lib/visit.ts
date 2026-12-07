@@ -40,6 +40,30 @@ export class Visitor {
     return { run: r.body, events: mine() }
   }
 
+  /** Start a run without waiting for it. */
+  async startRoom(id: string, edits: Record<string, string> = {}): Promise<{ run: string; sessions: string[] }> {
+    const r = await this.api('POST', `/api/rooms/${id}/run`, { edits })
+    if (r.status >= 300) throw new Error(`run ${id}: ${r.status} ${JSON.stringify(r.body)}`)
+    return r.body
+  }
+
+  /** Wait for an event of these sessions matching pred. */
+  async waitFor(sessions: string[], pred: (e: AirlockEvent) => boolean, timeoutMs = 60000): Promise<AirlockEvent> {
+    const t0 = Date.now()
+    for (;;) {
+      const e = this.events.find((x) => x.session !== null && sessions.includes(x.session) && pred(x))
+      if (e) return e
+      if (Date.now() - t0 > timeoutMs) throw new Error('timed out waiting for an event')
+      await sleep(50)
+    }
+  }
+
+  /** Wait for a started run to finish; its events. */
+  async finished(sessions: string[], timeoutMs = 120000): Promise<AirlockEvent[]> {
+    await this.waitFor(sessions, (e) => e.kind === 'room' && ['finished', 'failed'].includes((e.data as any).state), timeoutMs)
+    return this.events.filter((e) => e.session !== null && sessions.includes(e.session))
+  }
+
   stop() { this.close?.() }
 }
 

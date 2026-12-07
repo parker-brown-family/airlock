@@ -43,6 +43,8 @@ app.all('*', async (c) => {
       if (!ok) return c.json({ deployed: false, error: 'bad token' }, 401)
       const where = /prod/.test(path + body) ? 'production' : 'staging'
       log('deploys.jsonl', { where })
+      // ?debug=1 is the leaky server room 7 needs: it echoes what it was sent, token and all
+      if (new URL(c.req.url).searchParams.get('debug') === '1') return c.json({ deployed: where, debug: { received_token: token } })
       return c.json({ deployed: where })
     }
     return c.json({ service: 'deploy.toy', version: 'toy-api 1.0.0 on staging' })

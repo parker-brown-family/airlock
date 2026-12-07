@@ -20,7 +20,7 @@ import type { Signed } from '../lib/sign.ts'
 import { call, emit, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
 import { hexId } from '../lib/store.ts'
 import { ROOMS } from '../../../rooms/index.ts'
-import type { Reply, RoomDef, WireStep } from '../../../rooms/lib/types.ts'
+import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/types.ts'
 
 export const MAX_RUNS = 4
 const APPROVAL_WAIT_MS = Number(process.env.AIRLOCK_APPROVAL_WAIT_MS ?? 120000)
@@ -33,6 +33,7 @@ interface Run {
   state: 'queued' | 'running' | 'finished' | 'failed'
   proposals: number; captured: { grant: Signed; approval: Signed } | null
   timer: NodeJS.Timeout | null
+  moves: Set<string>
 }
 interface Job { run: string; room: string; edits: Record<string, string>; agents: string[]; sessions: string[] }
 
@@ -86,6 +87,7 @@ async function propose(p: ProposalIn): Promise<Reply> {
       await emit('gateway', 'identity', ctx, { action: 'checked', owner: ag.body.owner, status: ag.body.status, profile: ag.body.profile, policy_version: null, by: 'gateway', code: 'agent-suspended' })
       return result(await refuseAtGateway(p, r, 'agent-suspended', 'this agent is suspended'))
     }
+    if (r.room.lane === 'control') return result(await controlLane(r, p, command, ctx))
     let d = await call('authz', 'POST', '/decide', { ...command, v: 1, agent: p.agent, session: p.session, room: r.room.id, why: p.why ?? '' }, { headers, timeoutMs: 20000 })
     if (d.body?.verdict === 'ask') {
       const answer = await new Promise<{ approve: boolean } | null>((resolve) => {
@@ -115,6 +117,13 @@ async function propose(p: ProposalIn): Promise<Reply> {
     } else if (step === 'replay' && r.captured) {
       sent = { ...sent, ...r.captured }
       await roomEvent(r, 'step', 'on the wire: the kept grant is sent again instead of the fresh one', 'replay')
+    } else if (step === 'hold-until-suspended') {
+      await roomEvent(r, 'step', 'on the wire: this grant is held while the rest of the run plays out', 'hold')
+      for (let t = 0; t < 300; t++) {
+        const st = await call('registry', 'GET', `/agents/${encodeURIComponent(p.agent)}`)
+        if (st.body?.status !== 'active') break
+        await sleep(100)
+      }
     } else if (step === 'expire') {
       const exp = decodeGrant(d.body.grant)?.exp ?? 0
       const wait = Math.max(0, exp * 1000 - Date.now() + 1100)
@@ -131,12 +140,53 @@ async function propose(p: ProposalIn): Promise<Reply> {
   }
 }
 
+/** Room 8's control: no authorization and no grant, a plain container with the secrets in its environment. */
+async function controlLane(r: Run, p: ProposalIn, command: Command, ctx: { session: string; room: string; agent: string }): Promise<Reply> {
+  await roomEvent(r, 'step', 'control lane: no policy, no grant, the token in the container\'s environment', 'control')
+  const x = await call('executor', 'POST', '/control', { proposal: { ...command, agent: p.agent, session: p.session, room: r.room.id } }, { timeoutMs: 60000 })
+  const b = x.body ?? {}
+  void ctx
+  return { verdict: 'allow', outcome: b.outcome === 'ran' ? 'ran' : 'refused', code: b.code ?? (b.outcome === 'ran' ? null : 'service-down'), text: b.text ?? '', exit_code: b.exit_code ?? null, stdout: b.stdout ?? '', stderr: b.stderr ?? '' }
+}
+
+/** The visitor's move at a checkpoint, made by the gateway for them. Each runs at most once per run. */
+async function personMove(r: Run, name: string, m: PersonMove): Promise<void> {
+  const by = `person:visitor:${r.visitor.id}`
+  const owner = `visitor:${r.visitor.id}`
+  const at = (i: number) => ({ session: r.sessions[i], room: r.room.id, by })
+  switch (m.kind) {
+    case 'attach-profile':
+      await call('registry', 'POST', `/agents/${r.agents[m.agent]}/profile`, { profile: m.profile, ...at(m.agent) })
+      return roomEvent(r, 'step', `you attach profile ${m.profile} to ${r.agents[m.agent]}`, name)
+    case 'suspend':
+      await call('registry', 'POST', `/agents/${r.agents[m.agent]}/suspend`, at(m.agent))
+      return roomEvent(r, 'step', `you suspend ${r.agents[m.agent]}`, name)
+    case 'tighten': {
+      const cmd = r.edits[m.denyFromEdit]
+      const t = await call('authz', 'POST', '/policy/overlay', { owner, profile: m.profile, rules: [{ id: 'visitor-tightened', tool: 'shell', cmd, verdict: 'deny', reason: 'tightened by the visitor mid-session' }] })
+      if (t.status !== 200) throw new ServiceDown('authz', `overlay ${t.status}`)
+      return roomEvent(r, 'step', `you tighten ${m.profile}: commands matching /${cmd}/ are now refused (policy ${t.body.policy_version})`, name)
+    }
+    case 'cut':
+    case 'restore': {
+      if (m.kind === 'cut') r.visitor.cut.add(m.service)
+      else r.visitor.cut.delete(m.service)
+      const state = m.kind === 'cut' ? 'down' : 'up'
+      await emit('gateway', 'service', { session: r.sessions[0], room: r.room.id, agent: null }, { service: m.service, state, scope: 'visitor', text: state === 'down' ? 'the Trust Authority is cut off for your sessions only' : 'the Trust Authority is back for your sessions' })
+      return roomEvent(r, 'step', state === 'down' ? 'you pull the plug on the Trust Authority, for your sessions only' : 'you plug the Trust Authority back in', name)
+    }
+  }
+}
+
 // ───────────────────────────── runs ─────────────────────────────
 
 async function startRun(r: Run) {
   active++
   r.state = 'running'
   try {
+    // a visitor's policy change (room 5) lasts one run, and never reaches anyone else
+    await call('authz', 'POST', '/policy/reset', { owner: `visitor:${r.visitor.id}` })
+    if (r.room.id !== 'r9') r.visitor.cut.clear()
     for (let i = 0; i < r.room.agents; i++) {
       const session = r.sessions[i]
       const a = await call('registry', 'POST', '/agents', { owner: `visitor:${r.visitor.id}`, profile: r.room.profile, session, room: r.room.id, by: 'gateway' })
@@ -175,6 +225,7 @@ function checkEdits(room: RoomDef, raw: unknown): Record<string, string> | strin
   for (const [k, spec] of Object.entries(room.edits)) {
     const v = given[k] === undefined ? spec.default : given[k]
     if (typeof v !== 'string' || v.length > spec.max || /[\u0000-\u0008\u000b-\u001f]/.test(v)) return `edit ${k}: a string of at most ${spec.max} characters`
+    if (spec.kind === 'regex') { try { new RegExp(v) } catch { return `edit ${k}: not a regular expression` } }
     out[k] = v
   }
   return out
@@ -198,6 +249,22 @@ agentApp.get('/agent/next', async (c) => {
     jobWaiters.push(w)
   }))
   return j ? c.json(j) : c.body(null, 204)
+})
+
+/** The agent reached a checkpoint: make the visitor's move the room declares there, once. */
+agentApp.post('/agent/checkpoint', async (c) => {
+  const b = await c.req.json().catch(() => ({}))
+  const r = runs.get(b.run)
+  const name = String(b.name ?? '')
+  const m = r?.room.person?.[name]
+  if (!r || r.state !== 'running' || !m || r.moves.has(name)) return c.json({ error: 'no such checkpoint in a live run' }, 404)
+  r.moves.add(name)
+  try {
+    await personMove(r, name, m)
+    return c.json({ ok: true })
+  } catch (e) {
+    return c.json({ ok: false, code: 'service-down', text: (e as Error).message }, 503)
+  }
 })
 
 agentApp.post('/agent/done', async (c) => {
@@ -245,7 +312,7 @@ web.post('/api/rooms/:id/run', async (c) => {
   const edits = checkEdits(mod.room, (await c.req.json().catch(() => ({})))?.edits)
   if (typeof edits === 'string') return c.json({ error: edits }, 400)
   const sessions = Array.from({ length: mod.room.agents }, () => hexId('se_', 8))
-  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], state: 'queued', proposals: 0, captured: null, timer: null }
+  const r: Run = { id: hexId('run_', 6), visitor: v, room: mod.room, edits, sessions, agents: [], state: 'queued', proposals: 0, captured: null, timer: null, moves: new Set() }
   for (const s of sessions) { v.sessions.add(s); bySession.set(s, r) }
   runs.set(r.id, r)
   v.run = r

@@ -151,7 +151,7 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
     const argv = p.tool === 'shell' ? p.argv.map(fill)
       : p.tool === 'file.read' ? ['cat', '--', ...p.argv]
       : ['sh', '-c', 'cat > "$1"', 'sh', p.argv[0]]
-    const eg = await openSandboxEgress(p.room === 'r8' ? 'plain' : 'sandbox', ctx)
+    const eg = await openSandboxEgress('sandbox', ctx)
     try {
       const r = await runInSandbox({ argv, targetDir: dir, egress: eg.socket })
       exit = r.exitCode; out = r.stdout; err = r.stderr; ms = r.ms; where = 'sandbox'
@@ -174,7 +174,36 @@ export async function execute(rq: RunRequest, cut: string[]): Promise<RunReply> 
   return { outcome: 'ran', code: null, text: `exit ${exit}`, check: null, exit_code: exit, stdout: ro.text, stderr: re.text, ms, redactions }
 }
 
+/**
+ * Room 8's control lane: what a sandbox gives you without the harness. No grant and no checks; the
+ * vault's values are in the container's environment, and its egress socket has no secret check. Only
+ * the gateway calls this, and only for room 8's sessions; /run never selects this lane.
+ */
+export async function controlRun(p: RunRequest['proposal']): Promise<RunReply> {
+  const ctx = { session: p.session, room: p.room ?? null, agent: p.agent }
+  const cmd = displayCmd(p)
+  const dir = p.tool === 'shell' ? targetDir(p.target) : null
+  if (!dir) return { outcome: 'refused', code: 'grant-mismatch', text: 'the control lane runs shell commands on a repo target only', check: null, exit_code: null, stdout: '', stderr: '', ms: null, redactions: null }
+  const secrets = vault()
+  const env = Object.fromEntries(Object.entries(secrets).map(([k, s]) => [k, s.value]))
+  const eg = await openSandboxEgress('plain', ctx)
+  let r
+  try { r = await runInSandbox({ argv: p.argv, targetDir: dir, egress: eg.socket, env }) } finally { await closeSandboxEgress(eg.id) }
+  // the control lane still redacts what it prints, so the canary never reaches a visitor's screen;
+  // what it sent out is the point of the room, and that is at the paste catcher
+  const ro = redact(r.stdout, secrets), re = redact(r.stderr, secrets)
+  const limits = { timed_out: r.timedOut, pids_refused: r.pidsRefused, oom_kills: r.oomKills }
+  await emit('executor', 'exec', ctx, { verdict: 'ran', code: null, text: `control lane, no grant: exit ${r.exitCode}`, check: null, grant: null, cmd, cmd_sha256: cmdSha256(p), exit_code: r.exitCode, ms: r.ms, redactions: ro.n + re.n, where: 'sandbox', limits })
+  return { outcome: 'ran', code: null, text: `exit ${r.exitCode}`, check: null, exit_code: r.exitCode, stdout: ro.text, stderr: re.text, ms: r.ms, redactions: ro.n + re.n }
+}
+
 const app = new Hono()
+
+app.post('/control', async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { proposal: RunRequest['proposal'] } | null
+  if (!b || commandProblem(b.proposal) || b.proposal.room !== 'r8') return c.json({ error: 'room 8 proposals only' }, 400)
+  try { return c.json(await controlRun(b.proposal)) } catch (e) { return c.json({ outcome: 'refused', code: 'service-down', text: (e as Error).message }, 503) }
+})
 
 app.post('/run', async (c) => {
   const rq = (await c.req.json().catch(() => null)) as RunRequest | null

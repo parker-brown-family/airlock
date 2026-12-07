@@ -20,3 +20,12 @@ export async function testStack(env: Record<string, string> = {}): Promise<Stack
     async cleanup() { for (const v of visitors) v.stop(); await s.stop(); rmSync(base, { recursive: true, force: true }) },
   })
 }
+
+import type { AirlockEvent } from '../../services/src/lib/events.ts'
+import { codeOf } from '../../services/src/lib/events.ts'
+/** Events of one kind. */
+export const of = (events: AirlockEvent[], kind: string, pred: (d: any, e: AirlockEvent) => boolean = () => true) => events.filter((e) => e.kind === kind && pred(e.data, e))
+/** [verdict-or-outcome, code] per event of a kind: the shape the room tests compare. */
+export const verdicts = (events: AirlockEvent[], kind: string) => of(events, kind).map((e) => [(e.data as any).verdict ?? (e.data as any).outcome, codeOf(e)])
+/** The run ended well (the script finished; refusals are expected inside it). */
+export const finishedOk = (events: AirlockEvent[]) => (of(events, 'room').at(-1)?.data as any)?.state === 'finished'

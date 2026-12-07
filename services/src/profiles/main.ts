@@ -47,6 +47,14 @@ app.post('/overlays', async (c) => {
   return c.json({ policy_version: versionFor(b.owner, load().policy_version) })
 })
 
+/** Drop one owner's overlay: { owner } */
+app.post('/overlays/reset', async (c) => {
+  const b = await c.req.json().catch(() => null)
+  if (!b || typeof b.owner !== 'string') return c.json({ error: 'owner' }, 400)
+  overlays.delete(b.owner)
+  return c.json({ policy_version: load().policy_version })
+})
+
 app.get('/health', (c) => c.json({ ok: true, policy_version: load().policy_version }))
 
 if (import.meta.main) await startService('profiles', app)

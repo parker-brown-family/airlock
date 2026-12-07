@@ -19,6 +19,10 @@ async function play(job: Job): Promise<void> {
       edits: job.edits,
       agents: job.agents,
       sleep,
+      async checkpoint(name: string) {
+        const r = await call('gateway', 'POST', '/agent/checkpoint', { run: job.run, name })
+        if (r.status !== 200) throw new Error(`checkpoint ${name}: ${r.status} ${JSON.stringify(r.body)}`)
+      },
       async propose(step: Step, i = 0): Promise<Reply> {
         const r = await call<Reply>('gateway', 'POST', '/propose', {
           v: 1, agent: job.agents[i], session: job.sessions[i], room: job.room,

@@ -168,6 +168,27 @@ app.post('/approvals/:id', async (c) => {
   }
 })
 
+/** A person changes one profile for one owner (room 5): { owner, profile, rules }. The owner's policy
+ *  version moves, so every session that owner began earlier is refused with policy-changed. */
+app.post('/policy/overlay', async (c) => {
+  const b = await c.req.json().catch(() => null)
+  try {
+    const r = await call('profiles', 'POST', '/overlays', b)
+    return c.json(r.body, r.status as 200)
+  } catch (e) {
+    return c.json({ ok: false, code: 'service-down', text: (e as Error).message }, 503)
+  }
+})
+app.post('/policy/reset', async (c) => {
+  const b = await c.req.json().catch(() => null)
+  try {
+    const r = await call('profiles', 'POST', '/overlays/reset', b)
+    return c.json(r.body, r.status as 200)
+  } catch (e) {
+    return c.json({ ok: false, code: 'service-down', text: (e as Error).message }, 503)
+  }
+})
+
 setInterval(() => { const old = nowS() - 600; for (const [id, pe] of pending) if (pe.created < old) pending.delete(id) }, 60000).unref()
 
 app.get('/health', (c) => c.json({ ok: true }))
