@@ -13,7 +13,7 @@ Every service is its own Node process (Node 26 runs TypeScript directly; no buil
 | `trust` | `trust.sock` | its private key (ro), `state/trust/` (rw) | registry, ledger |
 | `executor` | `executor.sock` | public keys (ro), **`vault/` (ro)**, `targets/` (ro, copied per run) | trust, ledger, egress |
 | `monitor` | `monitor.sock` | none | ledger, registry, trust |
-| `gateway` | `gateway.sock` (agents only) and `visitor.sock` (the visitor API and `/events`, for `web` only) | the dispatch key (ro) | registry, authz, executor, ledger |
+| `gateway` | `gateway.sock` (agents only) and `visitor.sock` (the visitor API and `/events`, for `web` only) | the dispatch key (ro); its own signing key `gateway.key` (ro), for room 8 control tickets | registry, authz, executor, ledger |
 | `agents` | none | the room scripts (ro); the dispatch key, by value | **gateway only** |
 | `egress` | one per caller: `egress/authz.sock`, `egress/executor.sock`, `egress/sandbox/<id>.sock` per command container | `policy/egress.json` (ro) | ledger, targets (the fake hosts), and the internet, but only the hosts on its list |
 | `targets` | `targets.sock` | `state/targets/` (rw) | nothing |
