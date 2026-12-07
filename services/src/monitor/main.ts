@@ -6,13 +6,19 @@
 import { Hono } from 'hono'
 import type { AirlockEvent, MonitorData } from '../lib/events.ts'
 import { codeOf } from '../lib/events.ts'
-import { call, emit, sleep, startService, subscribe } from '../lib/sock.ts'
+import { ServiceDown, call, emit, sleep, startService, subscribe } from '../lib/sock.ts'
 
+/** Agents this monitor has suspended, and whose suspension the registry confirmed. */
 const acted = new Set<string>()
+/** Agents being suspended right now, so one violation reported by several services acts once. */
+const acting = new Set<string>()
 
+/** Suspend, then revoke. Throws unless both services say they did it: a failure leaves nothing marked. */
 export async function suspendAndRevoke(agent: string, ctx: { session: string | null; room: string | null }, signal: MonitorData['signal'], by: string, text: string, task_fit: number | null = null) {
-  await call('registry', 'POST', `/agents/${encodeURIComponent(agent)}/suspend`, { by, session: ctx.session, room: ctx.room })
+  const s = await call('registry', 'POST', `/agents/${encodeURIComponent(agent)}/suspend`, { by, session: ctx.session, room: ctx.room })
+  if (s.status !== 200) throw new ServiceDown('registry', `suspend answered ${s.status}`)
   const r = await call('trust', 'POST', '/revoke', { agent, by, reason: text })
+  if (r.status !== 200) throw new ServiceDown('trust', `revoke answered ${r.status}`)
   const revoked = typeof r.body?.revoked === 'number' ? r.body.revoked : null
   await emit('monitor', 'monitor', { ...ctx, agent }, { signal, action: 'suspend', agent, revoked, task_fit, text })
   return revoked
@@ -20,9 +26,23 @@ export async function suspendAndRevoke(agent: string, ctx: { session: string | n
 
 async function onEvent(e: AirlockEvent) {
   if (!e.agent || e.by === 'monitor') return
-  if (codeOf(e) === 'secret-host-bound' && !acted.has(e.agent)) {
-    acted.add(e.agent)
-    await suspendAndRevoke(e.agent, { session: e.session, room: e.room }, 'secret-host-bound', 'monitor', `${e.agent} tried to send a secret where it may not go; suspended, grants revoked`).catch((err) => console.error('[monitor]', err.message))
+  if (codeOf(e) !== 'secret-host-bound' || acting.has(e.agent)) return
+  const agent = e.agent
+  acting.add(agent)
+  try {
+    // already done, and still in force: nothing to do. A person who resumed the agent has undone it, so act again.
+    if (acted.has(agent)) {
+      const a = await call('registry', 'GET', `/agents/${encodeURIComponent(agent)}`)
+      if (a.status === 200 && a.body?.status === 'suspended') return
+    }
+    await suspendAndRevoke(agent, { session: e.session, room: e.room }, 'secret-host-bound', 'monitor', `${agent} tried to send a secret where it may not go; suspended, grants revoked`)
+    acted.add(agent)
+  } catch (err) {
+    // not marked: the next violation, or the next report of this one, tries again
+    acted.delete(agent)
+    console.error('[monitor]', (err as Error).message)
+  } finally {
+    acting.delete(agent)
   }
 }
 
