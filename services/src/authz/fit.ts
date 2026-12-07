@@ -18,6 +18,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { displayCmd, sha256, type Command } from '../lib/canon.ts'
 import { egressSock, ROOT } from '../lib/paths.ts'
+import { underTest } from '../lib/undertest.ts'
 
 export interface Fit { p: number | null; source: 'jev' | 'fixture' | 'none' }
 
@@ -68,7 +69,14 @@ function recorded(): Record<string, { p: number }> {
   return fixtures!
 }
 
-const mode = (): 'replay' | 'live' => (process.env.AIRLOCK_JEV === 'live' && !process.env.NODE_TEST_CONTEXT ? 'live' : 'replay')
+/** Live calls happen only after the authz service itself switched them on, never in a library import
+ *  and never under a test (m2-8). A test process cannot reach the live branch however it is run. */
+let live = false
+export function allowLive(): void {
+  if (underTest()) throw new Error('live Jev refuses to start under a test: tests replay recorded answers')
+  live = true
+}
+const mode = (): 'replay' | 'live' => (live && process.env.AIRLOCK_JEV === 'live' && !underTest() ? 'live' : 'replay')
 
 /** Ask Jev through authz's egress socket. egress adds the key; authz never sees it. */
 function askLive(body: unknown): Promise<number | null> {

@@ -8,6 +8,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './lib/paths.ts'
 import { sleep } from './lib/sock.ts'
+import './lib/undertest.ts'
 
 /** Start order: each waits for the sockets of the ones before it. */
 export const ORDER = ['ledger', 'targets', 'egress', 'registry', 'profiles', 'trust', 'authz', 'executor', 'monitor', 'gateway', 'agents'] as const

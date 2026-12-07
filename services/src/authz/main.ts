@@ -13,7 +13,7 @@ import type { RefusalCode } from '../lib/refusals.ts'
 import { loadPrivate, signDoc, type Approval, type Signed } from '../lib/sign.ts'
 import { call, emit, nowS, ServiceDown, startService } from '../lib/sock.ts'
 import { hexId } from '../lib/store.ts'
-import { FIT_FLOOR, taskFit } from './fit.ts'
+import { FIT_FLOOR, allowLive, taskFit } from './fit.ts'
 import type { Rule } from '../profiles/main.ts'
 import { splitShell } from '../lib/shell.ts'
 
@@ -231,4 +231,9 @@ setInterval(() => { const old = nowS() - 600; for (const [id, pe] of pending) if
 
 app.get('/health', (c) => c.json({ ok: true }))
 
-if (import.meta.main) await startService('authz', app)
+if (import.meta.main) {
+  if (process.env.AIRLOCK_JEV === 'live') {
+    try { allowLive() } catch (e) { console.error(`[authz] ${(e as Error).message}; live mode refuses to start under a test`); process.exit(1) }
+  }
+  await startService('authz', app)
+}
