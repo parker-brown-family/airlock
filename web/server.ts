@@ -34,6 +34,22 @@ const digest = (s: string) => createHash('sha256').update(s).digest();
 const fromEdge = (given: string | undefined) => given != null && EDGE_SECRET != null && timingSafeEqual(digest(given), digest(EDGE_SECRET));
 
 const refuse = (c: Context, status: number, code: string, text: string) => c.json({ code, text }, status as 503);
+const tooLarge = (c: Context) => { c.header('connection', 'close'); return c.json({ error: 'too-large', text: 'That request is larger than any room needs.' }, 413); };
+
+/** A request body read as it arrives and cut at `max` bytes (m3-4): null once it passes `max`, whether or not a
+ *  content-length said so, so a body sent without one is never held whole before it is measured. */
+async function readCapped(req: Request, max: number): Promise<Buffer | null> {
+  if (!req.body) return Buffer.alloc(0);
+  const reader = req.body.getReader(), parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return Buffer.concat(parts);
+    n += value.byteLength;
+    if (n > max) { reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+}
 
 /** One HTTP request over a Unix socket, answered as a web Response whose body streams (so SSE passes through live). */
 function viaSocket(path: string, method: string, headers: Record<string, string>, body?: Buffer, signal?: AbortSignal): Promise<Response> {
@@ -77,9 +93,9 @@ app.use('*', async (c, next) => {
 });
 
 app.all('/api/*', async (c) => {
-  if (Number(c.req.header('content-length') ?? 0) > MAX_BODY) return c.json({ error: 'too-large', text: 'That request is larger than any room needs.' }, 413);
-  const raw = ['GET', 'HEAD'].includes(c.req.method) ? undefined : Buffer.from(await c.req.arrayBuffer());
-  if (raw && raw.length > MAX_BODY) return c.json({ error: 'too-large', text: 'That request is larger than any room needs.' }, 413);
+  if (Number(c.req.header('content-length') ?? 0) > MAX_BODY) return tooLarge(c);
+  const raw = ['GET', 'HEAD'].includes(c.req.method) ? undefined : await readCapped(c.req.raw, MAX_BODY);
+  if (raw === null) return tooLarge(c);
   const url = new URL(c.req.url);
   const headers = forwardHeaders(c, raw ? { 'content-length': String(raw.length) } : {});
   if (raw && !headers['content-type']) headers['content-type'] = 'application/json';

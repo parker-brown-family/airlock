@@ -1,6 +1,8 @@
 # web/ — the stage
 
-Airlock's visitor-facing site: a landing page, the stage (nine rooms, one at a time) and a "How it works" page. It is static HTML, CSS and JavaScript in `public/`, served by `server.ts` (Node 26, Hono) on 127.0.0.1:8790. The server passes `/api/*` and `/events` through to the gateway's visitor socket, `$AIRLOCK_RUN/visitor.sock`. It decides nothing and holds no secret, grant or route. When the socket does not answer, it refuses with `service-down`.
+Airlock's visitor-facing site: a landing page, the stage (nine rooms, one at a time) and a "How it works" page. It is static HTML, CSS and JavaScript in `public/`, served by `server.ts` (Node 26, Hono) on 127.0.0.1:8790. The server passes `/api/*` and `/events` through to the gateway's visitor socket, `$AIRLOCK_RUN/visitor.sock`. It decides nothing and holds no grant or route. When the socket does not answer, it refuses with `service-down`.
+
+Behind the edge (`edge/`), `AIRLOCK_EDGE_SECRET` is the one secret it holds: every request without it in `x-airlock-edge` is refused with 403. With `AIRLOCK_REQUIRE_EDGE=1` (the far box's unit sets it) or `NODE_ENV=production`, the server refuses to start if that secret is unset or empty. Request bodies are read as they arrive and cut at 16 KiB with 413, whether or not they carry a length.
 
 ## Run it
 
