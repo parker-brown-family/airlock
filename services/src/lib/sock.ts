@@ -28,7 +28,7 @@ export interface CallOpts {
   socket?: string
 }
 
-export interface Reply<T> { status: number; body: T }
+export interface Reply<T> { status: number; body: T; headers?: http.IncomingHttpHeaders }
 
 /** One JSON request to a service over its socket. Throws ServiceDown when it does not answer. */
 export function call<T = any>(service: string, method: string, path: string, body?: unknown, opts: CallOpts = {}): Promise<Reply<T>> {
@@ -50,7 +50,7 @@ export function call<T = any>(service: string, method: string, path: string, bod
           const text = Buffer.concat(chunks).toString('utf8')
           let parsed: unknown = text
           try { parsed = text ? JSON.parse(text) : null } catch { /* leave as text */ }
-          resolve({ status: res.statusCode ?? 0, body: parsed as T })
+          resolve({ status: res.statusCode ?? 0, body: parsed as T, headers: res.headers })
         })
         res.on('error', (e) => reject(new ServiceDown(service, e.message)))
       },

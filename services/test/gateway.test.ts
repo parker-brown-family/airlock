@@ -108,3 +108,23 @@ test('finding 10: the queue is bounded for everyone; a full box refuses with rat
     void mine
   }
 })
+
+test('s1: the session cookie is an opaque secret, apart from the visitor id that events and the body carry', async () => {
+  await fresh()
+  const r = await call('gateway', 'POST', '/api/session', {}, { socket: join(stack!.run, 'visitor.sock') })
+  const set = ([] as string[]).concat(r.headers?.['set-cookie'] ?? []).join('; ')
+  const secret = /airlock_visitor=([^;]+)/.exec(set)?.[1] ?? ''
+  assert.match(secret, /^vs_[0-9a-f]{64}$/, 'a 256-bit secret')
+  assert.notEqual(secret, r.body.visitor)
+  assert.ok(!JSON.stringify(r.body).includes(secret), 'the body never carries the cookie')
+  // the visitor id is not a credential
+  const asId = await call('gateway', 'POST', '/api/rooms/r1/run', { edits: {} }, { socket: join(stack!.run, 'visitor.sock'), headers: { cookie: `airlock_visitor=${r.body.visitor}` } })
+  assert.equal(asId.status, 401)
+  // the secret is, and no event of the run it starts carries it
+  const v = await visitor()
+  await v.startRoom('r1')
+  await new Promise((res) => setTimeout(res, 500))
+  assert.ok(v.events.length > 0)
+  assert.ok(!JSON.stringify(v.events).includes(v.cookie.split('=')[1]))
+  assert.ok(!JSON.stringify(await ledgerList()).includes(v.cookie.split('=')[1]), 'nor does the ledger')
+})

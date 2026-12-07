@@ -16,7 +16,11 @@ export class Visitor {
 
   async start(): Promise<this> {
     const r = await call('gateway', 'POST', '/api/session', {}, { socket: this.sock })
-    this.cookie = `airlock_visitor=${r.body.visitor}`
+    // the cookie is the server's secret, read from set-cookie; the visitor id in the body is public
+    const set = ([] as string[]).concat(r.headers?.['set-cookie'] ?? [])
+    const m = set.map((c) => /^(airlock_visitor=[^;]+)/.exec(c)).find(Boolean)
+    if (!m) throw new Error('the gateway set no visitor cookie')
+    this.cookie = m[1]
     this.session = r.body.session
     this.close = subscribe('gateway', '/events?since=0', (e) => this.events.push(e), { socket: this.sock, headers: { cookie: this.cookie } })
     return this

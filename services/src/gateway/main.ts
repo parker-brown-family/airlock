@@ -30,7 +30,7 @@ export const MAX_QUEUE = Number(process.env.AIRLOCK_MAX_QUEUE ?? 8)
 const APPROVAL_WAIT_MS = Number(process.env.AIRLOCK_APPROVAL_WAIT_MS ?? 120000)
 const RUN_TIMEOUT_MS = Number(process.env.AIRLOCK_RUN_TIMEOUT_MS ?? 180000)
 
-interface Visitor { id: string; session: string; sessions: Set<string>; cut: Set<string>; run: Run | null; last: Record<string, 'finished' | 'failed'> }
+interface Visitor { id: string; secret: string; session: string; sessions: Set<string>; cut: Set<string>; run: Run | null; last: Record<string, 'finished' | 'failed'> }
 interface Run {
   id: string; visitor: Visitor; room: RoomDef; edits: Record<string, string>
   sessions: string[]; agents: string[]
@@ -305,9 +305,11 @@ agentApp.post('/agent/done', async (c) => {
 // ───────────────────────────── the visitor socket ─────────────────────────────
 
 const COOKIE = 'airlock_visitor'
+/** The cookie holds a secret of its own; the visitor id is public (it is in every event's owner). s1. */
+const bySecret = new Map<string, Visitor>()
 function visitorOf(c: Context): Visitor | null {
-  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=(v_[0-9a-f]{32})`).exec(c.req.header('cookie') ?? '')
-  return (m && visitors.get(m[1])) || null
+  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=(vs_[0-9a-f]{64})`).exec(c.req.header('cookie') ?? '')
+  return (m && bySecret.get(m[1])) || null
 }
 
 const web = new Hono()
@@ -315,11 +317,12 @@ const web = new Hono()
 web.post('/api/session', (c) => {
   let v = visitorOf(c)
   if (!v) {
-    v = { id: hexId('v_', 16), session: hexId('se_', 8), sessions: new Set(), cut: new Set(), run: null, last: {} }
+    v = { id: hexId('v_', 16), secret: 'vs_' + randomBytes(32).toString('hex'), session: hexId('se_', 8), sessions: new Set(), cut: new Set(), run: null, last: {} }
     v.sessions.add(v.session)
     visitors.set(v.id, v)
+    bySecret.set(v.secret, v)
   }
-  c.header('set-cookie', `${COOKIE}=${v.id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`)
+  c.header('set-cookie', `${COOKIE}=${v.secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`)
   return c.json({ visitor: v.id, session: v.session })
 })
 
