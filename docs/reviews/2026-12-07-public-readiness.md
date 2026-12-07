@@ -81,6 +81,6 @@ No content, data, text, competition material or credentials from Halo or Head Wa
 These come from this audit and from the open review findings. None of them is in `web/`.
 
 1. **Turn on private vulnerability reporting** (Settings → Code security → Private vulnerability reporting, or `gh api -X PUT repos/parker-brown-family/airlock/private-vulnerability-reporting`) as soon as the repository is public. `SECURITY.md` sends reporters there, and the flow does not exist until it is switched on.
-2. **The second review's open findings.** `docs/reviews/2026-12-07-sol-m2.md` findings 1, 2, 3, 5, 6 and 9, and the stage builder's room 9 finding (s2), have no commit naming them yet. Finding 3 matters most once the code is readable: any caller that reaches the executor can label itself room 8 and be given every vault value with scanning off. The value is only the canary, but `SECURITY.md` invites people to look.
+2. **The second review's open findings.** `docs/reviews/2026-12-07-sol-m2.md` findings 1, 2, 3, 6 and 9, and the stage builder's room 9 finding (s2), had no commit naming them at `316529b` (room 1, finding 5, landed just before). Finding 3 matters most once the code is readable: any caller that reaches the executor can label itself room 8 and be given every vault value with scanning off. The value is only the canary, but `SECURITY.md` invites people to look.
 3. **Run gitleaks once** over the full history, as above.
 4. The orchestrator's verdicts in the private-details table.
