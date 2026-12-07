@@ -206,7 +206,7 @@ test('a body over 64 KiB is refused unread, with the reason, and never reaches t
   assert.match(small.stdout, /paste\.example\/p_/, 'just under the cap goes through')
 })
 
-test('a fork bomb in one command hits its own process cap; another command and the host keep working', async () => {
+test('a fork bomb in one command hits its own process cap; another command and the host keep working', async (t) => {
   const bomb = sandbox(['sh', '-c', 'b(){ b | b & }; b; sleep 30'], { limits: { wallMs: 5000 } })
   await new Promise((r) => setTimeout(r, 1500))
   const t0 = Date.now()
@@ -219,10 +219,12 @@ test('a fork bomb in one command hits its own process cap; another command and t
   assert.equal(b.timedOut, true, 'killed whole at the wall clock')
   assert.ok((b.pidsRefused ?? 0) > 0, `the cap refused forks (pids.events max = ${b.pidsRefused})`)
   assert.equal(other.pidsRefused, 0)
+  t.diagnostic(`fork bomb: killed at the wall clock after ${b.ms} ms, ${b.pidsRefused} forks refused at the 64-process cap; the second container ${other.ms} ms, 0 refused; host fork ok`)
 })
 
-test('a command that takes too much memory is killed inside its own cgroup', async () => {
+test('a command that takes too much memory is killed inside its own cgroup', async (t) => {
   const r = await sandbox(['node', '-e', 'const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1))'], { limits: { wallMs: 15000 } })
   assert.notEqual(r.exitCode, 0)
   assert.ok((r.oomKills ?? 0) >= 1, `oom_kill = ${r.oomKills}`)
+  t.diagnostic(`memory: exit ${r.exitCode} after ${r.ms} ms, ${r.oomKills} OOM kill(s) inside the 256 MiB cgroup`)
 })

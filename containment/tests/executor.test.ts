@@ -34,7 +34,7 @@ async function runThroughExecutor(agent: string, session: string, argv: string[]
   return call('executor', 'POST', '/run', { proposal: { ...proposal, agent, session, room: 'test' }, grant: g.body.grant, approval }, { timeoutMs: 60000 })
 }
 
-test('through the contained executor: a fork bomb is capped and killed; a second command is untouched', async () => {
+test('through the contained executor: a fork bomb is capped and killed; a second command is untouched', async (t) => {
   const a = await call('registry', 'POST', '/agents', { owner: 'visitor:test' })
   const bomb = runThroughExecutor(a.body.id, 'se_test0001', ['sh', '-c', 'b(){ b | b & }; b; sleep 30'])
   await new Promise((r) => setTimeout(r, 1500))
@@ -51,4 +51,5 @@ test('through the contained executor: a fork bomb is capped and killed; a second
   assert.ok(bombEv.data.limits.pids_refused > 0, `pids refused: ${bombEv.data.limits.pids_refused}`)
   assert.equal(otherEv.data.limits.pids_refused, 0)
   assert.equal(otherEv.data.limits.timed_out, false)
+  t.diagnostic(`through the executor: bomb exec event limits ${JSON.stringify(bombEv.data.limits)} after ${bombEv.data.ms} ms; the other command ${JSON.stringify(otherEv.data.limits)}`)
 })
