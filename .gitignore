@@ -1,11 +1,11 @@
 node_modules/
-run/
+/run/
 *.log
 .env
 .env.*
 !.env.example
-vault/
-ledger/
+/vault/
+/ledger/
 dist/
 .DS_Store
-state/
+/state/
