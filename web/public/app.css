@@ -213,6 +213,8 @@ kbd { border: 1px solid var(--line2); border-radius: 5px; padding: 0 5px; font-s
 .verdict .tok { display: inline-flex; gap: 6px; align-items: center; font: 500 12.5px var(--mono); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line2); color: var(--dim); }
 .verdict .tok.seen { color: var(--good); border-color: var(--good); } .verdict .tok.missing { color: var(--bad); border-color: var(--bad); border-style: dashed; }
 .poison textarea { min-height: 84px; }
+.edits .why { margin: -4px 0 0; font-size: 14px; line-height: 1.45; color: var(--bad); }
+.edits [aria-invalid=true] { border-color: var(--bad); } .edits [aria-invalid=true]:focus-visible { outline-color: var(--bad); }
 
 /* the ledger: hashed, newest at the foot; scrolls inside itself, never the page */
 .ledger { padding: 18px 18px 14px; position: sticky; top: 118px; }

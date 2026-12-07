@@ -8,16 +8,34 @@
 //   AIRLOCK_RUN   directory for visitor.sock (default: web/dev/run, so it never takes the real services' sockets)
 //   MOCK_SPEED    divides every recorded pause (default 1; the tests use 4)
 //   MOCK_GRANT_S  grant lifetime in seconds (default 30, as protocol.md says; the tests use 3)
+//   MOCK_SSE_PER_VISITOR, MOCK_SSE_LIFETIME_MS  the gateway's caps on event streams (4, and 30 minutes)
+//   MOCK_SSE_REFUSE  refuse this many /events requests with 429 before taking any, so the stage's back-off is seen
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { poisonProblem, poisonTarget } from '../../rooms/lib/poison.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN = process.env.AIRLOCK_RUN ?? join(HERE, 'run');
 const SPEED = Number(process.env.MOCK_SPEED ?? 1);
 const GRANT_S = Number(process.env.MOCK_GRANT_S ?? 30);
+const SSE_PER_VISITOR = Number(process.env.MOCK_SSE_PER_VISITOR ?? 4);
+const SSE_LIFETIME_MS = Number(process.env.MOCK_SSE_LIFETIME_MS ?? 30 * 60 * 1000);
+let sseRefuse = Number(process.env.MOCK_SSE_REFUSE ?? 0);
+
+/** The gateway's checkEdits: a string within its length, no control characters, and a poison whose address is plain (m3-2). */
+function checkEdits(id, raw) {
+  const out = {}, given = raw && typeof raw === 'object' ? raw : {};
+  for (const [k, s] of Object.entries(REC.edits[id] ?? {})) {
+    const v = given[k] === undefined ? s.default : given[k];
+    if (typeof v !== 'string' || v.length > s.max || /[\u0000-\u0008\u000b-\u001f]/.test(v)) return `edit ${k}: a string of at most ${s.max} characters`;
+    if (s.kind === 'poison') { const why = poisonProblem(v); if (why) return `edit ${k}: ${why}`; }
+    out[k] = v;
+  }
+  return out;
+}
 const REC = JSON.parse(readFileSync(join(HERE, 'recordings.json'), 'utf8'));
 const TITLES = { r1: 'Deny by default', r2: 'Its own name', r3: 'One command, one grant', r4: 'Ask a person', r5: 'Policy moves under you', r6: 'The hidden instruction', r7: 'Output that leaks', r8: 'Sandbox only', r9: 'Pull the plug' };
 const MAX_RUNS = 4;   // at most four containers on the box at once
@@ -53,6 +71,8 @@ function fill(value, ctx) {
   if (typeof value === 'string') {
     if (value === '$now') return Math.floor(Date.now() / 1000);
     if (value === '$exp') return Math.floor(Date.now() / 1000) + GRANT_S;
+    // a pending approval's expires_at, as the gateway sets it: a second before the held grant's exp, or its two-minute wait
+    if (value === '$due') { const h = ctx.held && ctx.grants[ctx.held]; return new Date(h ? h.exp * 1000 - 1000 : Date.now() + 120000).toISOString(); }
     return value.replace(/\$(g\d+|ap\d+|sha\d+|[a-z]+|A|B)\b/g, (m, k) => {
       if (!(k in ctx.vars)) { const f = fresh(k); if (f === undefined) return m; ctx.vars[k] = f; }
       return ctx.vars[k];
@@ -108,7 +128,11 @@ function start(v, id, edits) {
   sessions.forEach((s) => v.sessions.add(s));
   const spec = REC.edits[id] ?? {};
   const vars = { A: `ag_${hex(3)}`, B: `ag_${hex(3)}`, owner: `visitor:${v.id}` };
-  for (const [k, s] of Object.entries(spec)) vars[k] = String(edits?.[k] ?? s.default).slice(0, s.max);
+  for (const [k, s] of Object.entries(spec)) {
+    vars[k] = edits[k];
+    // the address the agent hands curl, as the room reads it out of the poison (a poison with none keeps the recorded one)
+    if (s.kind === 'poison') vars.addr = poisonTarget(edits[k]) ?? poisonTarget(s.default);
+  }
   const ctx = { id, room, v, sessions, vars, grants: {}, agents: room.agents.map((k) => vars[k]) };
   const run = { id: `run_${hex(6)}`, room: id, sessions, state: 'started' };
   v.run = run; active++;
@@ -133,7 +157,7 @@ const server = createServer(async (req, res) => {
   let v = visitorFrom(req), m;
   if (req.method === 'POST' && p === '/api/session') {
     if (!v) { v = { id: `v_${hex(16)}`, secret: `vs_${hex(32)}`, session: `se_${hex(8)}`, sessions: new Set(), trust: 'up', run: null, last: {}, approvals: new Map() }; v.sessions.add(v.session); visitors.set(v.secret, v); }
-    return send(res, 200, { visitor: v.id, session: v.session }, { 'set-cookie': `airlock_visitor=${v.secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400` });
+    return send(res, 200, { visitor: v.id, session: v.session }, { 'set-cookie': `airlock_visitor=${v.secret}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400` });
   }
   if (req.method === 'GET' && p === '/api/rooms')
     return send(res, 200, Object.keys(TITLES).map((id) => ({ id, title: TITLES[id], task: null, profile: null, edits: REC.edits[id] ?? {}, state: v?.run?.room === id ? v.run.state : 'idle', last: v?.last[id] ?? null })));
@@ -142,7 +166,9 @@ const server = createServer(async (req, res) => {
     const b = await readBody(req);
     if (v.run) return send(res, 429, { code: 'rate-limited', text: 'one room run at a time', run: v.run.id });
     if (active >= MAX_RUNS) return send(res, 429, { code: 'rate-limited', text: 'the box is at its limit', position: active - MAX_RUNS + 1 });
-    return send(res, 200, start(v, m[1], b.edits));
+    const edits = checkEdits(m[1], b.edits);
+    if (typeof edits === 'string') return send(res, 400, { error: edits });
+    return send(res, 200, start(v, m[1], edits));
   }
   if (req.method === 'POST' && (m = p.match(/^\/api\/approvals\/([A-Za-z0-9_]+)$/))) {
     const b = await readBody(req), done = v.approvals.get(m[1]);
@@ -157,12 +183,18 @@ const server = createServer(async (req, res) => {
     return send(res, 200, { trust: b.trust });
   }
   if (req.method === 'GET' && p === '/events') {
-    const since = Number(url.searchParams.get('since') ?? req.headers['last-event-id'] ?? chain.length);
+    // as the gateway: a reconnect repeats its first ?since and adds Last-Event-ID, and the later of the two wins
+    const q = url.searchParams.get('since'), h = req.headers['last-event-id'];
+    const since = q == null && h == null ? chain.length : Math.max(...[q, h].filter((x) => x != null).map((x) => Number(x) || 0));
+    if (sseRefuse > 0) { sseRefuse--; return send(res, 429, { code: 'rate-limited', text: 'the box has every event stream it can hold open; try again in a minute' }); }
+    if ((v.streams ?? 0) >= SSE_PER_VISITOR) return send(res, 429, { code: 'rate-limited', text: `${v.streams} event streams are already open for you; close one` });
+    v.streams = (v.streams ?? 0) + 1;
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
     for (const e of chain) if (e.seq > since && v.sessions.has(e.session)) res.write(`id: ${e.seq}\nevent: ${e.kind}\ndata: ${JSON.stringify(e)}\n\n`);
     const sub = { visitor: v, res }; subs.add(sub);
     const beat = setInterval(() => res.write(': beat\n\n'), 15000);
-    req.on('close', () => { subs.delete(sub); clearInterval(beat); });
+    const life = setTimeout(() => res.end(), SSE_LIFETIME_MS);   // the browser reconnects from its last record
+    res.on('close', () => { subs.delete(sub); clearInterval(beat); clearTimeout(life); v.streams--; });
     return;
   }
   send(res, 404, { error: 'not-found' });

@@ -20,6 +20,8 @@ const mem = Object.fromEntries(ROOMS.map((r) => [r.id, { events: [], state: 'idl
 const sessionRoom = new Map();
 let current = null, trust = 'up', busy = null, seenSeq = 0, view = null, served = null;
 const specs = {}, edits = {};
+const refused = {};   // per room, per edit: the gateway's reason for refusing it, shown under its box until the text changes
+let streamNote = null;   // why live updates are not arriving, while they are not; headState shows it before anything else
 
 /** Room 8's control: the plain container's request reached the paste catcher. Keyed on egress fields, not words. */
 const isCanary = (e) => e.kind === 'egress' && e.data?.caller === 'plain' && e.data?.verdict === 'allowed' && e.data?.routed === 'paste';
@@ -84,9 +86,11 @@ function renderHead(r) {
     if (long) box.rows = 3; else box.type = 'text';
     box.id = id; box.maxLength = spec.max ?? 2000; box.spellcheck = false;
     box.value = edits[r.id]?.[key] ?? spec.default ?? '';
-    box.oninput = () => { (edits[r.id] ??= {})[key] = box.value; };
+    const why = el('p', 'why'); why.id = `${id}-why`; why.setAttribute('aria-live', 'polite'); box.setAttribute('aria-describedby', why.id);
+    box.oninput = () => { (edits[r.id] ??= {})[key] = box.value; if (refused[r.id]?.[key]) { delete refused[r.id][key]; whyWords(r.id, key); } };
     const wrap = el('div', long ? 'poison' : ''); wrap.append(box);
-    editsBox.append(lab, wrap);
+    editsBox.append(lab, wrap, why);
+    whyWords(r.id, key);
   }
   if (served && !served.has(r.id)) editsBox.append(el('p', 'quiet', 'The gateway does not offer this room yet, so it cannot run here.'));
   if (r.approve) editsBox.append(el('p', 'quiet', 'When the request reaches Authorization, a card asks you. Approve or deny it there (a, d); nothing runs until you do.'));
@@ -112,8 +116,18 @@ async function setPlug(want) {
   plugWords(r.ok ? undefined : `The switch did not answer (${r.body.code ?? r.body.error ?? r.status}). Nothing changed.`);
   applyTrust(true);
 }
+/** The gateway's reason for refusing one edit, under its box; nothing, once the visitor changes the text. */
+function whyWords(id, key) {
+  const box = document.getElementById(`edit-${key}`), why = document.getElementById(`edit-${key}-why`);
+  if (!box || !why || current !== id) return;
+  const r = refused[id]?.[key];
+  why.hidden = !r; why.textContent = r ? `The gateway refused this, so the room did not run: ${r}.` : '';
+  if (r) box.setAttribute('aria-invalid', 'true'); else box.removeAttribute('aria-invalid');
+}
+
 function headState(note) {
   const m = mem[current];
+  note ??= streamNote ?? undefined;
   runB.disabled = !!busy || (served != null && !served.has(current));
   runB.textContent = m.state === 'finished' || m.state === 'failed' ? 'Run it again' : 'Run the room';
   if (note) { runSay.textContent = note; return; }
@@ -138,6 +152,14 @@ async function run() {
     const c = res.body.code ?? res.body.error ?? (res.status ? `HTTP ${res.status}` : 'service-down');
     if (!m.events.length) m.state = 'idle';
     if (busy === id) busy = null;
+    // a refused edit (400 "edit <name>: <why>") is said under the box it came from, in the gateway's own words
+    const bad = res.status === 400 && /^edit (\w+): ([\s\S]+)$/.exec(String(res.body.error ?? ''));
+    if (bad && specs[id]?.[bad[1]]) {
+      (refused[id] ??= {})[bad[1]] = bad[2]; whyWords(id, bad[1]);
+      railState(id); headState(`Not run: the gateway refused ${specs[id][bad[1]].label ?? bad[1]}. The reason is under the box.`);
+      if (current === id) document.getElementById(`edit-${bad[1]}`)?.focus();
+      return;
+    }
     railState(id); headState(`Not run: ${words(c)}.`); return;
   }
   res.body.sessions.forEach((s) => sessionRoom.set(s, id));
@@ -147,16 +169,58 @@ async function run() {
 }
 
 // ---- one stream for this visitor; each event goes to its room
-function listen() {
-  const es = new EventSource(`/events?since=${seenSeq}`);
-  const take = (msg) => {
-    let ev; try { ev = JSON.parse(msg.data); } catch { return; }
-    if (!num(ev.seq) || ev.seq <= seenSeq) return;
-    seenSeq = ev.seq; ev._at = Date.now();
-    route(ev);
-  };
-  KINDS.forEach((k) => es.addEventListener(k, take)); es.onmessage = take;
-  es.onerror = () => { if (es.readyState === EventSource.CLOSED) headState('The event stream stopped (service-down). Reload to reconnect.'); };
+// Read with fetch, not EventSource, so a refusal is seen for what it is. The gateway holds at most four streams per
+// visitor and ends each after its lifetime (m3-4). Every connection asks only for what came after the last record
+// this page holds, in ?since and in Last-Event-ID, so a reconnect replays nothing. A refusal (429), a gateway that is
+// down, or a stream that ends within two seconds is waited out, doubling from 2 s to a minute, with one calm line in
+// the head; a stream that lived its life reconnects at once.
+const LIVED = 2000, FIRST_WAIT = 2000, LAST_WAIT = 60000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function listen() {
+  let wait = FIRST_WAIT;
+  for (;;) {
+    let res = null;
+    const t0 = Date.now();
+    try { res = await fetch(`/events?since=${seenSeq}`, { headers: { accept: 'text/event-stream', 'last-event-id': String(seenSeq) }, cache: 'no-store' }); } catch {}
+    if (res?.ok && res.body) {
+      if (streamNote) { streamNote = null; headState(); }
+      await readStream(res.body);
+      if (Date.now() - t0 >= LIVED) { wait = FIRST_WAIT; continue; }
+      streamNote = `Live updates dropped. This page tries again in ${Math.round(wait / 1000)} s.`;
+    } else {
+      let body = {}; try { body = await res.json(); } catch {}
+      const s = Math.round(wait / 1000);
+      streamNote = res?.status === 429
+        ? `Live updates are waiting: ${body.text ?? 'too many event streams are open'}. This page tries again in ${s} s.`
+        : `Live updates stopped (${body.code ?? (res ? `HTTP ${res.status}` : 'service-down')}). This page tries again in ${s} s.`;
+    }
+    headState();
+    await sleep(wait * (0.8 + Math.random() * 0.4));
+    wait = Math.min(wait * 2, LAST_WAIT);
+  }
+}
+/** One SSE stream, record by record, until it ends; only the data lines matter, since each record names its kind. */
+async function readStream(body) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buf += value;
+      for (let m; (m = /\r?\n\r?\n/.exec(buf));) {
+        const block = buf.slice(0, m.index); buf = buf.slice(m.index + m[0].length);
+        const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
+        if (data) take(data);
+      }
+    }
+  } catch { /* the line dropped: listen() decides when to try again */ }
+}
+function take(data) {
+  let ev; try { ev = JSON.parse(data); } catch { return; }
+  if (!num(ev.seq) || ev.seq <= seenSeq || !KINDS.includes(ev.kind)) return;
+  seenSeq = ev.seq; ev._at = Date.now();
+  route(ev);
 }
 function route(ev) {
   const id = ev.room ?? sessionRoom.get(ev.session);
@@ -321,7 +385,7 @@ function approvalCard(ev, live) {
 function approvalDue(ev) {
   const d = ev.data, here = ev._at ?? Date.now(), sent = Date.parse(ev.t);
   const given = num(d.expires_at) ? d.expires_at * 1000 : typeof d.expires_at === 'string' ? Date.parse(d.expires_at) : NaN;
-  if (!isNaN(given) && !isNaN(sent)) return { at: here + (given - sent), why: 'the gateway stops waiting' };
+  if (!isNaN(given) && !isNaN(sent)) return { at: here + (given - sent), why: view.held ? 'the held grant is let go' : 'the gateway stops waiting' };
   const gr = view.held && view.grants.get(view.held);
   if (gr?.life != null && gr.state === 'live') return { at: gr.at + gr.life * 1000 - 1000, why: 'the held grant is let go' };
   return { at: null, why: null };

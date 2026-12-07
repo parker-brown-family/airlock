@@ -14,6 +14,7 @@ import { request } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { poisonTarget } from '../../rooms/lib/poison.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN = resolve(process.env.AIRLOCK_RUN ?? join(HERE, '..', '..', 'run'));
@@ -64,6 +65,7 @@ async function capture(room, { approve = true, trust = null } = {}) {
 
 /** Real events → mock steps. Each id becomes the placeholder for its order of appearance, so two runs line up. */
 function toSteps(events, poison) {
+  const addr = poison ? poisonTarget(poison) : null;
   const maps = { ag: new Map(), gr: new Map(), ap: new Map(), sha: new Map() };
   const name = { ag: (n) => (n === 1 ? 'A' : 'B'), gr: (n) => `g${n}`, ap: (n) => `ap${n}`, sha: (n) => `sha${n}` };
   const ph = (kind, v) => { const m = maps[kind]; if (!m.has(v)) m.set(v, name[kind](m.size + 1)); return m.get(v); };
@@ -73,11 +75,13 @@ function toSteps(events, poison) {
       let s = x;
       if (owner) s = s.split(owner).join('$owner');
       if (poison) s = s.split(poison).join('$poison');
+      if (addr) s = s.split(addr).join('$addr');   // the address curl is given, which the mock takes from the visitor's poison
       s = s.replace(/\bag_[0-9a-f]+\b/g, (v) => '$' + ph('ag', v)).replace(/\bgr_[0-9a-f]+\b/g, (v) => '$' + ph('gr', v)).replace(/\bap_[0-9a-f]+\b/g, (v) => '$' + ph('ap', v)).replace(/\b[0-9a-f]{64}\b/g, (v) => '$' + ph('sha', v));
       return s;
     }
     if (Array.isArray(x)) return x.map(strip);
-    if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, strip(v)]));
+    // an approval's deadline is a time on the recording's clock; the mock works it out again ($due)
+    if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, k === 'expires_at' ? '$due' : strip(v)]));
     return x;
   };
   const steps = [], grants = new Map();
