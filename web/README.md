@@ -16,7 +16,15 @@ Against the mock gateway, which needs no services:
 npm run dev
 ```
 
-`npm run dev` starts `dev/mock.mjs` on `web/dev/run/visitor.sock` and the server pointed at it. The mock replays `dev/recordings.json` in the shapes of `services/src/lib/events.ts` and speaks the gateway's visitor API. `MOCK_SPEED` divides its pauses; `MOCK_GRANT_S` sets the grant lifetime (default 30).
+`npm run dev` starts `dev/mock.mjs` on `web/dev/run/visitor.sock` and the server pointed at it. The mock speaks the gateway's visitor API and replays `dev/recordings.json`, which is recorded from core's real services. `MOCK_SPEED` divides its pauses; `MOCK_GRANT_S` sets the grant lifetime (default 30).
+
+When core changes a room, record it again with the real stack running:
+
+```sh
+AIRLOCK_RUN=../run node dev/record.mjs r6
+```
+
+With no room named, it records every room the gateway lists. A room that asks a person is recorded approving and denying; room 9 with the plug cut and restored. Every id becomes a placeholder the mock fills in afresh.
 
 ## Edit it
 
@@ -36,7 +44,7 @@ npm test
 
 Headless Chromium only, no window. The tests check that every room runs to the end against the mock, including a room that finishes before its run request answers. They check that nothing scrolls sideways at 390 and 1280 px in light and dark, that colour contrast meets WCAG AA (axe-core), that the keys work, that `public/` is up to date, and that the server fails closed with no gateway.
 
-`node tests/run-room.mjs r3 1280 dark 60000 out.jpg` runs one room in a browser and prints its verdict; set `BASE` to aim it at another server. `web/shots/` holds the screenshots from the last such run: `-real-` against core's services, `-mock-` against the mock.
+`node tests/run-room.mjs r3 1280 dark 60000 out.jpg` runs one room in a browser and prints its verdict; set `BASE` to aim it at another server. `web/shots/` holds screenshots from the last such runs, every room against core's real services.
 
 ## What the stage assumes
 
@@ -44,5 +52,7 @@ Headless Chromium only, no window. The tests check that every room runs to the e
 - Room events carry no pass flag, so the stage judges a room from the codes `rooms/README.md` says it must show (`public/rooms.js`, `EXPECT`).
 - Room 8's leak is an `egress` event with caller `plain`, verdict `allowed`, routed `paste`.
 - A room the gateway does not list in `GET /api/rooms` is shown as not offered, and its Run button stays off.
+- Rooms 4 and 6 end one of two ways, approved or denied; `EXPECT` lists both endings.
+- A grant refused after check 4 is spent, because the executor reserves its one-time number at check 4.
 
 The look is Halo's (`~/Work/halo-site`), ported. Fonts are OFL (`public/fonts/`). The wallpapers are three Deep Quiet paintings under MIT (`public/walls/LICENSE`, `CREDITS.md`).

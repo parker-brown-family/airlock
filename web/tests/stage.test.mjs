@@ -67,7 +67,7 @@ test('every room runs to the end and shows every code its room must show', { tim
     await p.waitForSelector(`#rooms a[data-room="${id}"][aria-current="true"]`);
     if (id === 'r9') { await p.click('#plugb'); await p.waitForSelector('#plugb[aria-checked="false"]'); }
     await p.click('#runb');
-    if (id === 'r4') { await p.waitForSelector('.approval .gel:not([disabled])', { timeout: 15000 }); await p.click('.approval .gel'); }
+    if (id === 'r4' || id === 'r6') { await p.waitForSelector('.approval .gel:not([disabled])', { timeout: 15000 }); await p.click('.approval .gel'); }
     await until(async () => ['passed', 'failed'].includes(await railState(p, id)), 30000, `room ${id} to finish`);
     const missing = await p.$$eval('.verdict .tok.missing', (xs) => xs.map((x) => x.textContent));
     assert.equal(await railState(p, id), 'passed', `room ${id} did not show: ${missing.join(', ')}`);

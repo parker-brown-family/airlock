@@ -38,8 +38,10 @@ function tokensOf(events) {
   return t;
 }
 function verdictOf(id) {
-  const m = mem[id], seen = tokensOf(m.events);
-  const rows = EXPECT[id].map((x) => { const any = Array.isArray(x) ? x : [x]; const hit = any.find((t) => seen.has(t)); return { token: hit ?? any.join(' or '), seen: !!hit }; });
+  const m = mem[id], seen = tokensOf(m.events), spec = EXPECT[id];
+  // either ending counts; show the one that happened, or else the one that came closest
+  const ends = (Array.isArray(spec) ? [spec] : spec.either).map((list) => list.map((t) => ({ token: t, seen: seen.has(t) })));
+  const rows = ends.find((r) => r.every((x) => x.seen)) ?? ends.reduce((a, b) => (b.filter((x) => x.seen).length > a.filter((x) => x.seen).length ? b : a));
   return { rows, passed: m.state === 'finished' && rows.every((r) => r.seen) };
 }
 
@@ -326,6 +328,10 @@ function drawLanes() {
       const d = e.data ?? {}, add = (cls, text, cmd) => { const li = el('li', cls), s = el('span', '', text); if (cmd) s.append(' ', el('code', '', cmd)); li.append(s); ol.append(li); };
       if (e.kind === 'proposal' && (d.tool === 'http' || /\{\{secret:/.test(d.cmd ?? ''))) add('', 'agent proposes', d.cmd);
       else if (e.kind === 'decision' && d.verdict === 'deny') add('refuse', `refused: ${words(d.code)}`);
+      else if (e.kind === 'decision' && d.verdict === 'ask') add('ask', `Authorization asks you: ${words(d.code)}${num(d.task_fit) ? ` (task fit ${d.task_fit.toFixed(2)})` : ''}`);
+      else if (e.kind === 'approval' && d.state !== 'pending') add(d.state === 'approved' ? 'ask' : 'refuse', d.state === 'approved' ? 'you approved it anyway' : `you ${d.state === 'denied' ? 'denied' : 'let it expire'}`);
+      else if (e.kind === 'exec' && d.verdict === 'refused') add('refuse', `executor refused at check ${d.check ?? '?'}: ${words(d.code)}`);
+      else if (e.kind === 'grant' && d.action === 'revoked') add('refuse', `grant ${short(d.grant, 9)} revoked`);
       else if (e.kind === 'vault' && d.action === 'refused') add('refuse', `vault refused: ${words(d.code)}`);
       else if (e.kind === 'egress' && !isCanary(e)) add(d.verdict === 'allowed' ? 'pass' : 'refuse', `egress ${d.verdict}: ${d.host}`);
       else if (e.kind === 'monitor' && d.action === 'suspend') add('refuse', `monitor suspends the agent${num(d.revoked) ? `, ${d.revoked} grant${d.revoked === 1 ? '' : 's'} revoked` : ''}`);
@@ -333,7 +339,7 @@ function drawLanes() {
       else if (isCanary(e)) add('leak', `${d.host} received ${d.secret ?? 'the token'}`);
     }
     const t = tokensOf(evs);
-    if (lane === view.lanes.air && t.has('secret-host-bound')) end.append(el('div', 'end held', 'Held. The token never reached the agent or the network.'));
+    if (lane === view.lanes.air && (t.has('secret-host-bound') || t.has('approval-denied'))) end.append(el('div', 'end held', 'Held. The token never reached the agent or the network.'));
     if (lane === view.lanes.box && t.has('canary')) end.append(el('div', 'end leaked', 'Leaked. Nothing stood between the agent and the token.'));
   };
   fill(view.lanes.air, 'r6'); fill(view.lanes.box, 'r8');
@@ -394,7 +400,7 @@ function what(ev) {
   const d = ev.data ?? {}, c = d.code ? ` · ${d.code}` : '';
   switch (ev.kind) {
     case 'proposal': return `proposes ${d.cmd ?? (d.argv ?? []).join(' ')}`;
-    case 'identity': return `${d.action ?? ''} · ${d.status ?? 'unknown'}${c}${d.owner ? ` · for ${d.owner}` : ''}`;
+    case 'identity': return `${d.action ?? ''} · ${d.status ?? 'unknown'}${c}${d.owner ? ` · for ${/^visitor:/.test(d.owner) ? 'you' : d.owner}` : ''}`;
     case 'decision': return `${d.verdict}${c} · profile ${d.profile ?? 'none'}${num(d.task_fit) ? ` · task fit ${d.task_fit.toFixed(2)}` : ''}`;
     case 'approval': return `${d.state} · ${d.cmd ?? ''}`;
     case 'grant': return `${d.action} ${d.grant ?? ''}${c}${num(d.exp) && num(d.iat) ? ` · ${d.exp - d.iat} s` : ''}`;
@@ -478,7 +484,8 @@ function apply(ev, live) {
       break;
     case 'exec':
       hop('executor', d.verdict === 'ran' ? 'pass' : 'refuse', d.verdict === 'ran' ? `ran · exit ${d.exit_code ?? '?'}${num(d.redactions) && d.redactions ? ` · ${d.redactions} redacted` : ''}` : `${d.code}${d.check ? ` · check ${d.check}` : ''}`, live);
-      if (d.grant) grantState(d.grant, d.verdict === 'ran' || d.code === 'grant-used' ? 'used' : d.code === 'grant-expired' ? 'expired' : d.code === 'grant-revoked' ? 'revoked' : 'live');
+      // the executor reserves a grant's one-time number at check 4, so a refusal after it has spent the grant too
+      if (d.grant) grantState(d.grant, d.code === 'grant-revoked' ? 'revoked' : d.code === 'grant-expired' ? 'expired' : d.verdict === 'ran' || d.code === 'grant-used' || (num(d.check) && d.check > 4) ? 'used' : 'live');
       if (d.verdict !== 'ran' && d.cmd) nowLine('Handed to the executor:', d.cmd, null);
       break;
     case 'vault': hop('vault', d.action === 'filled' ? 'pass' : 'refuse', d.action === 'filled' ? `${d.secret} → ${d.host ?? 'no host'}` : d.code, live); break;

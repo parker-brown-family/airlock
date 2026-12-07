@@ -12,10 +12,11 @@ await p.waitForFunction(() => document.getElementById('runsay').textContent || !
 if (await p.isDisabled('#runb')) { console.log(room, 'not run:', await p.textContent('#edits')); await p.screenshot({ path: out, fullPage: true }); await b.close(); process.exit(0); }
 if (room === 'r9') { await p.click('#plugb'); await p.waitForSelector('#plugb[aria-checked="false"]'); }
 await p.click('#runb');
-if (room === 'r4') { await p.waitForSelector('.approval .gel:not([disabled])', { timeout: 20000 }); await p.screenshot({ path: out.replace(/(\.\w+)$/, '-ask$1') }); await p.click('.approval .gel'); }
+if (room === 'r4' || room === 'r6') { await p.waitForSelector('.approval .gel:not([disabled])', { timeout: 20000 }); await p.screenshot({ path: out.replace(/(\.\w+)$/, '-ask$1') }); await p.click('.approval .gel'); }
 const sel = `#rooms a[data-room="${room}"]`;
 await p.waitForFunction((s) => ['passed', 'failed'].includes(document.querySelector(s)?.dataset.state), sel, { timeout: +waitMs }).catch(() => {});
 await p.waitForTimeout(400);
+await p.evaluate(() => scrollTo(0, 0)); await p.waitForTimeout(300);   // a full-page shot of a scrolled page draws the sticky header mid-page
 await p.screenshot({ path: out, fullPage: true });
 const state = await p.getAttribute(sel, 'data-state'), toks = await p.$$eval('.verdict .tok', (xs) => xs.map((x) => x.textContent));
 console.log(room, state, toks.join(' '), errs.length ? errs : '');

@@ -199,7 +199,7 @@ kbd { border: 1px solid var(--line2); border-radius: 5px; padding: 0 5px; font-s
 .lane ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .lane li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 13.5px; margin: 0; max-width: none; }
 .lane li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); translate: 0 -1px; }
-.lane li.pass::before { background: var(--good); } .lane li.refuse::before { background: var(--bad); } .lane li.leak::before { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+.lane li.pass::before { background: var(--good); } .lane li.ask::before { background: var(--warn); } .lane li.refuse::before { background: var(--bad); } .lane li.leak::before { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
 .lane li code { font-size: 12px; }
 .lane .end { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-weight: 600; font-size: 14px; }
 .lane .end.held { color: var(--good); border: 1px solid var(--good); } .lane .end.leaked { color: var(--bad); border: 1px solid var(--bad); }

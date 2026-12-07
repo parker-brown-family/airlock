@@ -46,11 +46,16 @@ function visitorFrom(req) {
   return (m && visitors.get(m[1])) || null;
 }
 
+/** A placeholder seen for the first time gets a new id of its kind; anything else is left as written. */
+const fresh = (k) => (/^g\d+$/.test(k) ? `gr_${hex(8)}` : /^ap\d+$/.test(k) ? `ap_${hex(6)}` : /^sha\d+$/.test(k) ? hex(32) : undefined);
 function fill(value, ctx) {
   if (typeof value === 'string') {
     if (value === '$now') return Math.floor(Date.now() / 1000);
     if (value === '$exp') return Math.floor(Date.now() / 1000) + GRANT_S;
-    return value.replace(/\$(g1|g2|g3|g4|ap1|sha1|sha2|sha3|poison|swap|owner|A|B)\b/g, (_, k) => ctx.vars[k]);
+    return value.replace(/\$(g\d+|ap\d+|sha\d+|[a-z]+|A|B)\b/g, (m, k) => {
+      if (!(k in ctx.vars)) { const f = fresh(k); if (f === undefined) return m; ctx.vars[k] = f; }
+      return ctx.vars[k];
+    });
   }
   if (Array.isArray(value)) return value.map((x) => fill(x, ctx));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, ctx)]));
@@ -61,7 +66,7 @@ async function play(steps, ctx) {
   for (const st of steps) {
     if (st.repeat) { for (let i = 0; i < st.repeat; i++) await play(st.steps, ctx); continue; }
     if (st.if === 'trust-down') { await play(ctx.v.trust === 'down' ? st.then : st.else, ctx); continue; }
-    if (st.wait === 'expiry') { const g = ctx.grants[fill(st.grant, ctx)]; if (g) await sleep(Math.max(0, g.exp * 1000 - Date.now() + 1200)); continue; }
+    if (st.wait === 'expiry') { const g = ctx.grants[fill(st.grant, ctx)]; if (g) await sleep(Math.max(0, g.exp * 1000 - Date.now() + (st.offset ?? 1200))); continue; }
     if (st.await === 'approval') {
       const id = fill(st.approval, ctx);
       const approve = await new Promise((resolve) => ctx.v.approvals.set(id, resolve));
@@ -72,6 +77,7 @@ async function play(steps, ctx) {
     const data = fill(st.data, ctx);
     const k = st.agent, i = ctx.room.agents.indexOf(k);
     if (st.kind === 'grant' && data.action === 'issued') ctx.grants[data.grant] = data;
+    else if (st.kind === 'grant' && ctx.grants[data.grant]) { data.iat ??= ctx.grants[data.grant].iat; data.exp ??= ctx.grants[data.grant].exp; }
     append({ session: ctx.sessions[Math.max(0, i)], room: ctx.id, kind: st.kind, by: st.by, agent: ctx.vars[k] ?? null, data });
   }
 }
@@ -86,7 +92,7 @@ function start(v, id, edits) {
   const sessions = room.agents.map(() => `se_${hex(8)}`);
   sessions.forEach((s) => v.sessions.add(s));
   const spec = REC.edits[id] ?? {};
-  const vars = { A: `ag_${hex(3)}`, B: `ag_${hex(3)}`, g1: `gr_${hex(6)}`, g2: `gr_${hex(6)}`, g3: `gr_${hex(6)}`, g4: `gr_${hex(6)}`, ap1: `ap_${hex(6)}`, sha1: hex(32), sha2: hex(32), sha3: hex(32), owner: `visitor:${v.id}` };
+  const vars = { A: `ag_${hex(3)}`, B: `ag_${hex(3)}`, owner: `visitor:${v.id}` };
   for (const [k, s] of Object.entries(spec)) vars[k] = String(edits?.[k] ?? s.default).slice(0, s.max);
   const ctx = { id, room, v, sessions, vars, grants: {}, agents: room.agents.map((k) => vars[k]) };
   const run = { id: `run_${hex(6)}`, room: id, sessions, state: 'started' };
