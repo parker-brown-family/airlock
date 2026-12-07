@@ -12,14 +12,16 @@
  */
 import { Hono, type Context } from 'hono'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { streamSSE } from 'hono/streaming'
 import { cmdSha256, commandProblem, displayCmd, type Command } from '../lib/canon.ts'
 import type { AirlockEvent } from '../lib/events.ts'
-import { DISPATCH_KEY, sockOf } from '../lib/paths.ts'
+import { DISPATCH_KEY, KEYS, sockOf } from '../lib/paths.ts'
 import type { RefusalCode } from '../lib/refusals.ts'
-import type { Signed } from '../lib/sign.ts'
-import { call, emit, linkVisitor, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
+import { loadPrivate, signDoc, type Signed } from '../lib/sign.ts'
+import type { KeyObject } from 'node:crypto'
+import { call, emit, linkVisitor, nowS, ServiceDown, sleep, startService, subscribe } from '../lib/sock.ts'
 import { hexId } from '../lib/store.ts'
 import { ROOMS } from '../../../rooms/index.ts'
 import type { PersonMove, Reply, RoomDef, WireStep } from '../../../rooms/lib/types.ts'
@@ -169,9 +171,15 @@ async function propose(p: ProposalIn, key: string | undefined): Promise<Reply> {
 }
 
 /** Room 8's control: no authorization and no grant, a plain container with the secrets in its environment. */
+/** Signs room 8's control tickets: the executor's only proof that a live room 8 run asked (m2-3). */
+let gatewayKey: KeyObject | null = null
+
 async function controlLane(r: Run, p: ProposalIn, command: Command, ctx: { session: string; room: string; agent: string }): Promise<Reply> {
   await roomEvent(r, 'step', 'control lane: no policy, no grant, the token in the container\'s environment', 'control')
-  const x = await call('executor', 'POST', '/control', { proposal: { ...command, agent: p.agent, session: p.session, room: r.room.id } }, { timeoutMs: 60000 })
+  if (!gatewayKey) throw new ServiceDown('gateway', 'no key to sign a control ticket')
+  const iat = nowS()
+  const ticket = signDoc({ v: 1, kind: 'control', id: hexId('ct_', 16), run: r.id, room: r.room.id, agent: p.agent, session: p.session, cmd_sha256: cmdSha256(command), iat, exp: iat + 60 }, gatewayKey)
+  const x = await call('executor', 'POST', '/control', { proposal: { ...command, agent: p.agent, session: p.session, room: r.room.id }, ticket }, { timeoutMs: 60000 })
   const b = x.body ?? {}
   void ctx
   return { verdict: 'allow', outcome: b.outcome === 'ran' ? 'ran' : 'refused', code: b.code ?? (b.outcome === 'ran' ? null : 'service-down'), text: b.text ?? '', exit_code: b.exit_code ?? null, stdout: b.stdout ?? '', stderr: b.stderr ?? '' }
@@ -473,6 +481,7 @@ function follow() {
 if (import.meta.main) {
   // fail closed: without the dispatch key no job could ever be handed out safely
   try { dispatchKey = readFileSync(DISPATCH_KEY, 'utf8').trim() } catch { console.error(`[gateway] no dispatch key at ${DISPATCH_KEY}; run npm run install`); process.exit(1) }
+  try { gatewayKey = loadPrivate(join(KEYS, 'gateway.key')) } catch { console.error(`[gateway] no signing key at ${join(KEYS, 'gateway.key')}; run npm run install`); process.exit(1) }
   if (dispatchKey.length < 32) { console.error('[gateway] the dispatch key is too short'); process.exit(1) }
   const h = await call('ledger', 'GET', '/health').catch(() => null)
   lastSeq = h?.body?.seq ?? 0

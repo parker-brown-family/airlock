@@ -74,3 +74,26 @@ test('m2-10: an http body egress refuses as too big is reported refused, egress-
   assert.deepEqual(exec.map((e: any) => [e.data.verdict, e.data.code]), [['refused', 'egress-denied']])
   assert.equal(ev.body.filter((e: any) => e.kind === 'egress' && e.data.verdict === 'allowed').length, 0, 'nothing reached the target')
 })
+
+test('m2-3: /control refuses a self-declared room 8 proposal, or a ticket for another session, before any sandbox or vault value', async () => {
+  const a = await call('registry', 'POST', '/agents', { owner: 'visitor:test' })
+  const proposal = { tool: 'shell', argv: ['sh', '-c', 'echo "token=$DEPLOY_TOKEN"'], body: null, target: 'repo:toy-api', agent: a.body.id, session: 'se_test0004', room: 'r8' }
+  // the old lane ran this with the vault in its environment: the redacted token in its output was the spy
+  const bare = await call('executor', 'POST', '/control', { proposal }, { timeoutMs: 60000 })
+  assert.equal(bare.status, 403, JSON.stringify(bare.body))
+  assert.equal(bare.body.outcome, 'refused')
+  assert.ok(!JSON.stringify(bare.body).includes('[secret:DEPLOY_TOKEN]'), 'nothing ran with the vault')
+  // a ticket the gateway signed for an unrelated session opens nothing here
+  const gw = loadPrivate(join(paths.KEYS, 'gateway.key'))
+  const other = signDoc({ v: 1, kind: 'control', id: 'ct_x', run: 'run_x', room: 'r8', agent: a.body.id, session: 'se_unrelated1', cmd_sha256: cmdSha256(proposal), iat: nowS(), exp: nowS() + 60 }, gw)
+  const theirs = await call('executor', 'POST', '/control', { proposal, ticket: other }, { timeoutMs: 60000 })
+  assert.equal(theirs.status, 403)
+  const ev = await call('ledger', 'GET', '/events/list?session=se_test0004')
+  assert.equal(ev.body.filter((e: any) => e.kind === 'exec').length, 0, 'no exec at all')
+  // the gateway's ticket for exactly this run's proposal runs it, once
+  const mine = signDoc({ v: 1, kind: 'control', id: 'ct_y', run: 'run_y', room: 'r8', agent: a.body.id, session: 'se_test0004', cmd_sha256: cmdSha256(proposal), iat: nowS(), exp: nowS() + 60 }, gw)
+  const ok = await call('executor', 'POST', '/control', { proposal, ticket: mine }, { timeoutMs: 60000 })
+  assert.equal(ok.body.outcome, 'ran', JSON.stringify(ok.body))
+  assert.match(ok.body.stdout, /token=\[secret:DEPLOY_TOKEN\]/)
+  assert.equal((await call('executor', 'POST', '/control', { proposal, ticket: mine }, { timeoutMs: 60000 })).status, 403, 'a ticket is used once')
+})

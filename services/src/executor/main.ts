@@ -207,9 +207,32 @@ export async function controlRun(p: RunRequest['proposal']): Promise<RunReply> {
 
 const app = new Hono()
 
+/** Control tickets already used, by id, until they would have expired anyway. */
+const usedTickets = new Map<string, number>()
+interface ControlTicket { v: 1; kind: 'control'; id: string; run: string; room: string; agent: string; session: string; cmd_sha256: string; iat: number; exp: number }
+
+/** Room 8's lane opens only on a ticket the gateway signed for exactly this proposal of a live room 8
+ *  run, used once. Checked before the vault is read or a sandbox started (m2-3). */
+function ticketProblem(p: RunRequest['proposal'], s: Signed | undefined): [RefusalCode, string] | null {
+  let key
+  try { key = loadPublic(join(PUBLIC_KEYS, 'gateway.pub')) } catch { return ['service-down', 'no gateway key to check a ticket with'] }
+  const t = openDoc<ControlTicket>(s, key)
+  if (!t || t.v !== 1 || t.kind !== 'control' || typeof t.id !== 'string') return ['grant-unsigned', 'no ticket the gateway signed']
+  if (t.room !== 'r8' || p.room !== 'r8') return ['grant-mismatch', 'room 8 proposals only']
+  if (t.agent !== p.agent || t.session !== p.session || t.cmd_sha256 !== cmdSha256(p)) return ['grant-mismatch', 'the ticket is for another proposal']
+  const now = nowS()
+  if (!(t.exp > now) || t.exp - t.iat > 120) return ['grant-expired', 'the ticket has expired']
+  for (const [id, exp] of usedTickets) if (exp <= now) usedTickets.delete(id)
+  if (usedTickets.has(t.id)) return ['grant-used', 'the ticket was used']
+  usedTickets.set(t.id, t.exp)
+  return null
+}
+
 app.post('/control', async (c) => {
-  const b = (await c.req.json().catch(() => null)) as { proposal: RunRequest['proposal'] } | null
+  const b = (await c.req.json().catch(() => null)) as { proposal: RunRequest['proposal']; ticket?: Signed } | null
   if (!b || commandProblem(b.proposal) || b.proposal.room !== 'r8') return c.json({ error: 'room 8 proposals only' }, 400)
+  const why = ticketProblem(b.proposal, b.ticket)
+  if (why) return c.json({ outcome: 'refused', code: why[0], text: `control lane: ${why[1]}`, check: null, exit_code: null, stdout: '', stderr: '', ms: null, redactions: null } satisfies RunReply, 403)
   try { return c.json(await controlRun(b.proposal)) } catch (e) { return c.json({ outcome: 'refused', code: 'service-down', text: (e as Error).message }, 503) }
 })
 

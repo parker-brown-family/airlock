@@ -1,6 +1,7 @@
 /**
  * install: everything a fresh box needs before the services start, made once and never committed.
- *   state/keys/{trust,authz}.key and public/{trust,authz}.pub — Ed25519, generated here
+ *   state/keys/{trust,authz,gateway}.key and public/{trust,authz,gateway}.pub — Ed25519, generated here
+ *   (gateway's signs room 8's control tickets, m2-3)
  *   vault/secrets.json — the canary DEPLOY_TOKEN, random, bound to host deploy.toy and tool http
  *   state/egress/fingerprints.json — sha256 of each secret (raw, base64, hex) so egress can spot a value it never holds
  *   state/ca/ — a local CA and a certificate per fake host, so curl in a container speaks real TLS to egress
@@ -18,7 +19,7 @@ export interface VaultSecret { value: string; hosts: string[]; tools: string[] }
 
 export function install(log = (s: string) => console.log(`[install] ${s}`)): void {
   mkdirSync(PUBLIC_KEYS, { recursive: true, mode: 0o700 })
-  for (const who of ['trust', 'authz']) {
+  for (const who of ['trust', 'authz', 'gateway']) {
     const priv = join(KEYS, `${who}.key`)
     if (existsSync(priv)) continue
     const k = newKeyPair()

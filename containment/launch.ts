@@ -44,7 +44,7 @@ export function mountsFor(svc: Svc): Mount[] {
     case 'trust': return [['ro', join(KEYS, 'trust.key')], ['rw', join(STATE, 'trust')]]
     case 'executor': return [['ro', PUBLIC_KEYS], ['ro', VAULT], ['ro', join(CA_DIR, 'ca.pem')]]
     case 'monitor': return []
-    case 'gateway': return [['ro', DISPATCH_KEY]]
+    case 'gateway': return [['ro', DISPATCH_KEY], ['ro', join(KEYS, 'gateway.key')]]
     case 'agents': return []
     case 'egress': return [['ro', join(POLICY, 'egress.json')], ['ro', join(STATE, 'egress')], ['ro', join(CA_DIR, 'hosts')]]
     case 'targets': return [['rw', join(STATE, 'targets')], ['ro', join(STATE, 'egress')]]
