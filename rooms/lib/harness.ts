@@ -13,7 +13,7 @@ export const TEST_GRANT_TTL = 3
 
 export async function testStack(env: Record<string, string> = {}): Promise<Stack & { visitor(): Promise<Visitor>; cleanup(): Promise<void> }> {
   const base = mkdtempSync(join(tmpdir(), 'airlock-t-'))
-  const s = await startStack({ run: join(base, 'run'), data: base, contained: process.env.AIRLOCK_TEST_PLAIN !== '1', quiet: true, env: { AIRLOCK_GRANT_TTL: String(TEST_GRANT_TTL), ...env } })
+  const s = await startStack({ run: join(base, 'run'), data: base, contained: process.env.AIRLOCK_TEST_PLAIN !== '1', quiet: true, env: { AIRLOCK_GRANT_TTL: String(TEST_GRANT_TTL), AIRLOCK_JEV: 'replay', ...env } })
   const visitors: Visitor[] = []
   return Object.assign(s, {
     async visitor() { const v = await new Visitor(s.run).start(); visitors.push(v); return v },

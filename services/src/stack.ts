@@ -4,7 +4,7 @@
  * so do the room tests, each with a scratch AIRLOCK_RUN and AIRLOCK_DATA of its own.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './lib/paths.ts'
 import { sleep } from './lib/sock.ts'
@@ -58,6 +58,9 @@ export async function startStack(opts: { run: string; data: string; contained: b
     },
   }
   for (const svc of opts.only ?? ORDER) {
+    // a socket file left by a stopped stack must not read as ready
+    const stale = readyPath(svc, opts.run)
+    if (stale) rmSync(stale, { force: true })
     const argv = opts.contained ? [join(ROOT, 'containment/launch.ts'), svc] : [join(ROOT, ENTRY[svc])]
     const p = spawn(process.execPath, argv, { env, stdio: ['ignore', 'pipe', 'pipe'] })
     const prefix = (s: string) => s.split('\n').filter(Boolean).map((l) => (l.startsWith('[') ? l : `[${svc}] ${l}`)).join('\n') + '\n'

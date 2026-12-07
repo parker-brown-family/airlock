@@ -119,7 +119,9 @@ async function propose(p: ProposalIn): Promise<Reply> {
       await roomEvent(r, 'step', 'on the wire: the kept grant is sent again instead of the fresh one', 'replay')
     } else if (step === 'hold-until-suspended') {
       await roomEvent(r, 'step', 'on the wire: this grant is held while the rest of the run plays out', 'hold')
-      for (let t = 0; t < 300; t++) {
+      // until the agent is suspended, or a second before the grant would expire anyway
+      const until = (decodeGrant(d.body.grant)?.exp ?? 0) * 1000 - 1000
+      while (Date.now() < until) {
         const st = await call('registry', 'GET', `/agents/${encodeURIComponent(p.agent)}`)
         if (st.body?.status !== 'active') break
         await sleep(100)

@@ -85,7 +85,8 @@ app.post('/revoke', async (c) => {
   const now = nowS()
   let n = 0
   for (const [id, g] of Object.entries(db.grants)) {
-    if (g.revoked || g.exp < now) continue
+    // a spent grant has nothing left to revoke; an expired one is dead already
+    if (g.revoked || g.checked || g.exp < now) continue
     if ((b.agent && g.agent === b.agent) || (b.grant && id === b.grant)) {
       g.revoked = true
       n++
