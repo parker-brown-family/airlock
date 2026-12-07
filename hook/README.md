@@ -27,7 +27,7 @@ Start the stack (`npm run dev`), then put the hook in a settings file Claude Cod
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "node /path/to/airlock/hook/airlock-hook.ts", "timeout": 15 } ] }
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "/path/to/airlock/hook/airlock-guard.sh", "timeout": 15, "onFailure": "block" } ] }
     ]
   }
 }
@@ -35,7 +35,42 @@ Start the stack (`npm run dev`), then put the hook in a settings file Claude Cod
 
 `AIRLOCK_RUN` and `AIRLOCK_DATA` point it at a stack somewhere other than this checkout.
 
-## Recorded run
+**It fails closed by construction (the second review's m2-1).** Claude Code lets the tool run when a hook times out (600 s by default), exits with any code but 2, fails to start, or prints JSON it cannot read, unless the entry says `"onFailure": "block"` (Claude Code 2.1.295 and later; read at code.claude.com/docs/en/hooks on 2026-12-07). So there are two layers:
+
+- `hook/airlock-guard.sh` is what Claude Code runs. It runs `airlock-hook.ts` under its own deadline (`AIRLOCK_HOOK_DEADLINE`, 8 s, then killed a second later) and exits 0 only when the hook answers exactly `airlock:allow`. A deny, a stall, a crash, a missing `node` or `timeout`, Claude Code's own allow JSON, or anything else exits 2, with the reason on stderr, which is how Claude Code shows a block.
+- The entry's `timeout` (15 s) outlasts the guard's deadline and kill grace, and `onFailure: block` covers the guard itself failing.
+
+## Recorded run, through the guard
+
+`hook/airlock-guard.sh`, fed the JSON document Claude Code sends a PreToolUse hook (`session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`, `tool_name: "Bash"`, `tool_input: {command, description}`), recorded 2026-12-07 on Node 26.13 with Claude Code 2.1.337 installed, default deadline 8 s. Exit 0 with nothing printed is an allow; exit 2 with stderr is a block.
+
+```
+# a live scratch stack (ledger, registry, profiles, authz)
+$ npm test
+  exit 0, 235 ms, nothing on stdout or stderr: allowed, Claude Code decides as usual
+$ git push '--force' origin main
+  exit 2, 161 ms, stderr: Airlock: needs-approval: a force-push rewrites shared history; it needs a person — a person must run this one, or change the developer profile
+$ cat .env
+  exit 2, 162 ms, stderr: Airlock: not-in-profile: a .env file holds credentials, and an agent never sees a credential
+$ git push "$(echo --force)" origin main
+  exit 2, 165 ms, stderr: Airlock: needs-approval: Airlock cannot reduce `git push "$(echo --force)" origin main` to plain words (a variable, a substitution's output, or quoting the shell rewrites), so a person reads it — a person must run this one, or change the developer profile
+
+# a stack that accepts connections and never answers: the hook's own 5 s socket timeout answers first
+$ npm test
+  exit 2, 5148 ms, stderr: Airlock: service-down: registry did not answer: timeout. Start the stack with `npm run dev`; until then every Bash call is blocked
+
+# the stall fixture (hook/test/fixtures/stall.ts sleeps 60 s): the guard kills it at its deadline
+$ npm test
+  exit 2, 8011 ms, stderr: Airlock: service-down: no verdict within 8 s; every Bash call is blocked until Airlock answers in time
+
+# no stack at all
+$ npm test
+  exit 2, 142 ms, stderr: Airlock: service-down: registry did not answer: connect ENOENT …/registry/registry.sock. Start the stack with `npm run dev`; until then every Bash call is blocked
+```
+
+The run below is the earlier one, of the hook alone, kept for its JSON output.
+
+## Recorded run, the hook alone (before the guard)
 
 `node hook/airlock-hook.ts`, fed the JSON document Claude Code sends a PreToolUse hook (`session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`, `tool_name: "Bash"`, `tool_input: {command, description}`), one call per command, against a scratch stack of ledger, registry, profiles and authz, recorded 2026-12-07 on Node 26.13 with Claude Code 2.1.337 installed. Every call exits 0; a block is the JSON on stdout.
 

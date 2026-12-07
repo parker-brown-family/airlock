@@ -10,7 +10,8 @@
  * Claude Code still runs the command itself. The hook never holds a grant, a secret or a route.
  *
  * Fail closed: if the stack is not running, or answers anything but a verdict, the call is blocked
- * with service-down. To use it, add it to a settings file Claude Code reads (see hook/README.md).
+ * with service-down. Claude Code runs it through hook/airlock-guard.sh, which also blocks when this
+ * script stalls, crashes or prints anything but a verdict (see hook/README.md).
  *
  * The first Bash call of a Claude Code session registers one agent (owner `hook`, profile developer)
  * and an Airlock session; the mapping is kept in state/hook/sessions.json. A changed policy starts a
@@ -87,6 +88,9 @@ if (import.meta.main) {
   let input: HookInput
   try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { input = {} }
   const out = await decideHook(input).catch((e) => block(`service-down: ${(e as Error).message}`))
-  if (out) process.stdout.write(JSON.stringify(out) + '\n')
+  if (process.env.AIRLOCK_HOOK_GUARDED === '1') {
+    // behind hook/airlock-guard.sh: an explicit allow, or a block and its reason; anything else blocks there
+    process.stdout.write(out ? `airlock:block\n${out.hookSpecificOutput.permissionDecisionReason.replace(/^Airlock: /, '')}\n` : 'airlock:allow')
+  } else if (out) process.stdout.write(JSON.stringify(out) + '\n')
   process.exit(0)
 }
