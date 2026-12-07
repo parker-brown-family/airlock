@@ -32,7 +32,7 @@ export const ENTRY: Record<Svc, string> = {
 export function readyPath(svc: Svc, run: string): string | null {
   if (svc === 'agents') return null
   if (svc === 'egress') return join(run, 'egress', 'executor.sock')
-  if (svc === 'gateway') return join(run, 'visitor', 'visitor.sock')
+  if (svc === 'gateway') return join(run, 'visitor.sock') // the link web uses: it exists only once the socket behind it does
   return join(run, svc, `${svc}.sock`)
 }
 
