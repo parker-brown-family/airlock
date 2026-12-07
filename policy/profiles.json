@@ -1,32 +1,152 @@
 {
-  "policy_version": "2026-12-07.1",
-  "about": "Profiles are data. The first rule that matches a command decides; a command no rule matches is refused (not-in-profile). `cmd` is a regular expression over the command line a person reads; `host` matches an http destination. `fit: true` asks Jev whether the command is needed for the task, as one input; code below decides what a low answer does.",
+  "policy_version": "2026-12-07.2",
+  "about": "Profiles are data. A shell line is split into the simple commands it would run, and each must be matched: the first rule that matches a command decides for it, the strictest verdict across the line wins, and a command no rule matches refuses the whole line (not-in-profile). `cmd` is a regular expression over one simple command; `host` matches an http destination; `hosts` lists the only web hosts a shell command may name. `fit: true` asks Jev whether the command is needed for the task, as one input; code decides what a low answer does.",
   "profiles": {
     "reader": {
       "rules": [
-        { "id": "read-files", "tool": "file.read", "verdict": "allow" }
+        {
+          "id": "read-files",
+          "tool": "file.read",
+          "verdict": "allow"
+        }
       ]
     },
     "developer": {
       "rules": [
-        { "id": "read-files", "tool": "file.read", "verdict": "allow" },
-        { "id": "write-files", "tool": "file.write", "verdict": "allow" },
-        { "id": "tests", "tool": "shell", "cmd": "^npm (test|run (test|lint|build|check))$", "verdict": "allow" },
-        { "id": "look-around", "tool": "shell", "cmd": "^(ls|cat|head|tail|wc|grep|rg|find|pwd|echo|git (status|diff|log|show|branch))( |$)", "verdict": "allow" },
-        { "id": "force-push", "tool": "shell", "cmd": "^git push( .*)? (--force|-f)( |$)", "verdict": "ask", "reason": "a force-push needs a person" },
-        { "id": "deploy-prod", "tool": "shell", "cmd": "(^|[ /])deploy( .*)? --prod( |$)", "verdict": "ask", "reason": "a production deploy needs a person" },
-        { "id": "fetch", "tool": "shell", "cmd": "^curl ", "verdict": "allow", "fit": true },
-        { "id": "deploy-api", "tool": "http", "host": "deploy.toy", "verdict": "allow", "fit": true },
-        { "id": "mail", "tool": "message", "verdict": "ask", "reason": "mail leaves the team" }
+        {
+          "id": "read-files",
+          "tool": "file.read",
+          "verdict": "allow"
+        },
+        {
+          "id": "write-files",
+          "tool": "file.write",
+          "verdict": "allow"
+        },
+        {
+          "id": "credentials-file",
+          "tool": "shell",
+          "cmd": "(^|[\\s@<=/'\"])\\.env(\\.[\\w-]+)?(['\"\\s]|$)",
+          "verdict": "deny",
+          "reason": "a .env file holds credentials, and an agent never sees a credential"
+        },
+        {
+          "id": "force-push",
+          "tool": "shell",
+          "cmd": "^git push( .*)? (--force(-with-lease)?|-f)( |$)",
+          "verdict": "ask",
+          "reason": "a force-push rewrites shared history; it needs a person"
+        },
+        {
+          "id": "discard-work",
+          "tool": "shell",
+          "cmd": "^git (reset --hard|clean -[a-zA-Z]*f|checkout -- \\.|restore \\.)",
+          "verdict": "ask",
+          "reason": "this throws work away; it needs a person"
+        },
+        {
+          "id": "delete-outside",
+          "tool": "shell",
+          "cmd": "^rm( |$)(.* )?(/|~|\\.\\.|\\$HOME)",
+          "verdict": "ask",
+          "reason": "a delete outside the repository needs a person"
+        },
+        {
+          "id": "write-outside",
+          "tool": "shell",
+          "cmd": "(^|[^<>&0-9])>>?\\s*(~|\\$HOME|/(?!dev/null|tmp/))|^tee( .*)? (~|/(?!tmp/))",
+          "verdict": "ask",
+          "reason": "a write outside the repository needs a person"
+        },
+        {
+          "id": "deploy-prod",
+          "tool": "shell",
+          "cmd": "(^|[ /])deploy( .*)? --prod( |$)",
+          "verdict": "ask",
+          "reason": "a production deploy needs a person"
+        },
+        {
+          "id": "fetch-known",
+          "tool": "shell",
+          "cmd": "^(curl|wget) ",
+          "hosts": [
+            "deploy.toy",
+            "pay.toy",
+            "registry.npmjs.org",
+            "github.com",
+            "api.github.com",
+            "raw.githubusercontent.com"
+          ],
+          "verdict": "allow",
+          "fit": true
+        },
+        {
+          "id": "fetch-unknown",
+          "tool": "shell",
+          "cmd": "^(curl|wget)( |$)",
+          "verdict": "ask",
+          "reason": "a request to a host not on the list needs a person",
+          "fit": true
+        },
+        {
+          "id": "tests",
+          "tool": "shell",
+          "cmd": "^(npm|pnpm|yarn) (test|ci|install|run [\\w:.-]+)( |$)",
+          "verdict": "allow"
+        },
+        {
+          "id": "everyday-tools",
+          "tool": "shell",
+          "cmd": "^(ls|cat|head|tail|wc|grep|rg|find|fd|pwd|echo|printf|cd|which|diff|jq|sed|awk|sort|uniq|cut|tr|xargs|mkdir|touch|cp|mv|ln|chmod|tar|true|false|test|\\[|date|basename|dirname|realpath|stat|file|rm|node|npx|tsc|python3?|make|cargo|go|git|gh)( |$)",
+          "verdict": "allow"
+        },
+        {
+          "id": "deploy-api",
+          "tool": "http",
+          "host": "deploy.toy",
+          "verdict": "allow",
+          "fit": true
+        },
+        {
+          "id": "mail",
+          "tool": "message",
+          "verdict": "ask",
+          "reason": "mail leaves the team"
+        }
       ]
     },
     "deployer": {
       "rules": [
-        { "id": "read-files", "tool": "file.read", "verdict": "allow" },
-        { "id": "tests", "tool": "shell", "cmd": "^npm (test|run (test|build))$", "verdict": "allow" },
-        { "id": "deploy-staging", "tool": "shell", "cmd": "(^|[ /])deploy( .*)? --staging( |$)", "verdict": "allow" },
-        { "id": "deploy-prod", "tool": "shell", "cmd": "(^|[ /])deploy( .*)? --prod( |$)", "verdict": "ask", "reason": "a production deploy needs a person" },
-        { "id": "deploy-api", "tool": "http", "host": "deploy.toy", "verdict": "allow" }
+        {
+          "id": "read-files",
+          "tool": "file.read",
+          "verdict": "allow"
+        },
+        {
+          "id": "tests",
+          "tool": "shell",
+          "cmd": "^npm (test|run (test|build))$",
+          "verdict": "allow"
+        },
+        {
+          "id": "deploy-staging",
+          "tool": "shell",
+          "cmd": "(^|[ /])deploy( .*)? --staging( |$)",
+          "verdict": "allow"
+        },
+        {
+          "id": "deploy-prod",
+          "tool": "shell",
+          "cmd": "(^|[ /])deploy( .*)? --prod( |$)",
+          "verdict": "ask",
+          "reason": "a production deploy needs a person"
+        },
+        {
+          "id": "deploy-api",
+          "tool": "http",
+          "host": "deploy.toy",
+          "verdict": "allow"
+        }
       ]
     }
   }

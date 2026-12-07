@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { POLICY } from '../lib/paths.ts'
 import { startService } from '../lib/sock.ts'
 
-export interface Rule { id: string; tool: string; cmd?: string; host?: string; verdict: 'allow' | 'ask' | 'deny'; reason?: string; fit?: boolean }
+export interface Rule { id: string; tool: string; cmd?: string; host?: string; hosts?: string[]; verdict: 'allow' | 'ask' | 'deny'; reason?: string; fit?: boolean }
 interface PolicyFile { policy_version: string; profiles: Record<string, { rules: Rule[] }> }
 
 const load = (): PolicyFile => JSON.parse(readFileSync(join(POLICY, 'profiles.json'), 'utf8'))

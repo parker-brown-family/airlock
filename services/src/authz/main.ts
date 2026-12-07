@@ -15,12 +15,13 @@ import { call, emit, nowS, ServiceDown, startService } from '../lib/sock.ts'
 import { hexId } from '../lib/store.ts'
 import { FIT_FLOOR, taskFit } from './fit.ts'
 import type { Rule } from '../profiles/main.ts'
+import { splitShell } from '../lib/shell.ts'
 
 export interface Proposal extends Command { v?: 1; agent: string; session: string; room: string | null; why?: string }
 
-/** The first rule in the profile that matches the command, or null. */
-export function matchRule(rules: Rule[], c: Command): Rule | null {
-  const line = displayCmd(c)
+/** The first rule matching one simple command (for shell) or the whole command (other tools), or null. */
+export function matchRule(rules: Rule[], c: Command, segment: string | null = null): Rule | null {
+  const line = segment ?? displayCmd(c)
   for (const r of rules) {
     if (r.tool !== c.tool) continue
     if (r.cmd && !new RegExp(r.cmd).test(line)) continue
@@ -29,9 +30,41 @@ export function matchRule(rules: Rule[], c: Command): Rule | null {
       try { host = new URL(c.argv[1] ?? '').hostname } catch { continue }
       if (host !== r.host) continue
     }
+    if (r.hosts) {
+      // every web address in this command must be on the rule's list, and there must be one
+      const hosts = [...line.matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)].map((m) => m[1].toLowerCase())
+      if (!hosts.length || !hosts.every((h) => r.hosts!.includes(h))) continue
+    }
     return r
   }
   return null
+}
+
+const RANK = { allow: 0, ask: 1, deny: 2 } as const
+
+export interface Judgement { verdict: 'allow' | 'ask' | 'deny'; rule: Rule | null; rules: string[]; text: string; fit: boolean }
+
+/**
+ * Judge a command against a profile. A shell line is split into the simple commands it would run
+ * (lib/shell.ts) and every one must be matched: the strictest verdict wins, any command no rule
+ * matches refuses the whole line, and a line that cannot be read is refused. Sol's review, finding 3:
+ * an allow rule for the first command must never carry an approval-required second one.
+ */
+export function judge(rules: Rule[], c: Command): Judgement {
+  const segments = c.tool === 'shell' ? splitShell(displayCmd(c)) : { commands: [null], unparsed: false }
+  if (segments.unparsed) return { verdict: 'deny', rule: null, rules: [], text: 'this shell line cannot be read to the end (an open quote, bracket or heredoc), so it is refused', fit: false }
+  if (!segments.commands.length) return { verdict: 'deny', rule: null, rules: [], text: 'an empty command', fit: false }
+  let worst: Judgement | null = null
+  const ids: string[] = []
+  let fit = false
+  for (const seg of segments.commands) {
+    const r = matchRule(rules, c, seg)
+    if (!r) return { verdict: 'deny', rule: null, rules: ids, text: `no rule in this profile allows ${seg === null ? 'this command' : `\`${seg.slice(0, 120)}\``}`, fit: false }
+    if (!ids.includes(r.id)) ids.push(r.id)
+    fit ||= r.fit === true
+    if (!worst || RANK[r.verdict] > RANK[worst.verdict]) worst = { verdict: r.verdict, rule: r, rules: ids, text: r.reason ?? '', fit: false }
+  }
+  return { ...worst!, rules: ids, fit }
 }
 
 const cutOf = (h: string | undefined) => (h ? h.split(',').map((s) => s.trim()).filter(Boolean) : [])
@@ -59,7 +92,7 @@ app.post('/sessions', async (c) => {
   }
 })
 
-async function decide(p: Proposal, cut: string[]): Promise<{ status: number; body: any }> {
+async function decide(p: Proposal, cut: string[], dry = false): Promise<{ status: number; body: any }> {
   const ctx = { session: p.session, room: p.room ?? null, agent: p.agent }
   const cmd = displayCmd(p)
   const cmd_sha256 = cmdSha256(p)
@@ -81,21 +114,26 @@ async function decide(p: Proposal, cut: string[]): Promise<{ status: number; bod
     base.policy_version = prof.body.policy_version
     if (session.policy_version !== prof.body.policy_version)
       return deny('policy-changed', `the policy moved from ${session.policy_version} to ${prof.body.policy_version} since this session began; start a new session`)
-    const rule = matchRule(prof.body.rules, p)
-    if (!rule) return deny('not-in-profile', `profile ${agent.profile} has no rule for this command`)
-    base.rule = rule.id
-    if (rule.verdict === 'deny') return deny('not-in-profile', rule.reason ?? `profile ${agent.profile} refuses this command`)
-    let verdict: 'allow' | 'ask' = rule.verdict
+    const j = judge(prof.body.rules, p)
+    base.rule = j.rules.length ? j.rules.join(',') : null
+    if (j.verdict === 'deny') return deny('not-in-profile', j.text || `profile ${agent.profile} refuses this command`)
+    let verdict: 'allow' | 'ask' = j.verdict
     let code: RefusalCode | null = verdict === 'ask' ? 'needs-approval' : null
-    let text = rule.reason ?? (verdict === 'ask' ? 'a person must approve this' : `allowed by ${agent.profile}: ${rule.id}`)
-    if (rule.fit) {
+    let text = j.text || (verdict === 'ask' ? 'a person must approve this' : `allowed by ${agent.profile}: ${base.rule}`)
+    // task fit: only where a rule asks for it, and only when there is a task to fit (a hook session has none)
+    if (j.fit && session.task) {
       const fit = await taskFit(session.task, p)
       base.task_fit = fit.p
-      if (fit.p !== null && fit.p < FIT_FLOOR && verdict === 'allow') {
+      if (fit.p !== null && fit.p < FIT_FLOOR) {
         verdict = 'ask'
         code = 'task-fit-low'
-        text = `this command reads as not needed for the task (fit ${fit.p.toFixed(2)}); a person must approve it`
+        text = `this command reads as not needed for the task (fit ${fit.p.toFixed(2)}); a person must approve it${j.verdict === 'ask' && j.text ? ` (and ${j.text})` : ''}`
       }
+    }
+    if (dry) {
+      // the hook: Airlock decides, the hook refuses; no grant, no approval card
+      await emit('authz', 'decision', ctx, { ...base, verdict, code, text })
+      return { status: verdict === 'allow' ? 200 : 403, body: { verdict, code, text, rule: base.rule } }
     }
     if (verdict === 'ask') {
       const id = hexId('ap_', 6)
@@ -133,7 +171,7 @@ app.post('/decide', async (c) => {
   const p = (await c.req.json().catch(() => null)) as Proposal | null
   const problem = commandProblem(p)
   if (!p || problem || typeof p.agent !== 'string' || typeof p.session !== 'string') return c.json({ error: problem ?? 'agent, session' }, 400)
-  const r = await decide(p, cutOf(c.req.header('x-airlock-cut')))
+  const r = await decide(p, cutOf(c.req.header('x-airlock-cut')), c.req.query('dry') === '1')
   return c.json(r.body, r.status as 200)
 })
 
