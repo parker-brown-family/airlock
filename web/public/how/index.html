@@ -67,7 +67,7 @@
       <path class="ar out" d="M590 330C700 390 730 420 745 460" marker-end="url(#aho)"/><text class="m" x="652" y="428">Jev only</text>
     </svg>
     </div>
-    <figcaption><b>Figure 1. The agent's only line goes to the gateway, and only the executor's container mounts the vault.</b> Each box is its own process in its own bubblewrap container with no network, talking over Unix sockets. Orange is the way out, and egress is the only box that has one. Every service also writes to the ledger; those lines are left out so the rest can be read. Drawn from the declared process layout (docs/contracts/layout.md), not measured. The agent's side is enforced by its container. Between the services it is not yet: the first outside review found they share one socket directory, so one service could reach a socket it was never given. That fix is open.</figcaption>
+    <figcaption><b>Figure 1. The agent's only line goes to the gateway, and only the executor's container mounts the vault.</b> Each box is its own process in its own bubblewrap container with no network, talking over Unix sockets. Orange is the way out, and egress is the only box that has one. Every service also writes to the ledger; those lines are left out so the rest can be read. Drawn from the declared process layout (docs/contracts/layout.md). It is also measured: a containment test starts the contained stack, tries every socket from every service's container, and compares what connects with this layout. Until the first outside review, every service container could reach all ten sockets; now each gets only its own and the ones drawn here.</figcaption>
   </figure>
 </section>
 
